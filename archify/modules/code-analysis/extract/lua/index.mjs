@@ -29,9 +29,9 @@ export function extract(root, config) {
   const options = config.lua ?? {};
   const strings = value => Array.isArray(value) && value.every(v => typeof v === 'string' && v);
   if (options === null || typeof options !== 'object' || Array.isArray(options)
-    || Object.keys(options).some(key => !['roots', 'loaders', 'extensions', 'generated'].includes(key))
-    || ['roots', 'loaders', 'extensions', 'generated'].some(key => options[key] !== undefined && !strings(options[key]))) {
-    fail('extract/lua-config-invalid', 'Lua scope accepts lua.roots, lua.loaders, lua.extensions and lua.generated as arrays of strings.', {
+    || Object.keys(options).some(key => !LUA_OPTIONS.includes(key))
+    || LUA_OPTIONS.some(key => options[key] !== undefined && !strings(options[key]))) {
+    fail('extract/lua-config-invalid', `Lua scope accepts ${LUA_OPTIONS.map(key => `lua.${key}`).join(', ')} as arrays of strings.`, {
       subject: { option: 'config.lua' }, supportedFixes: ['set the Lua options to string arrays, or remove the lua setting'],
     });
   }
@@ -55,7 +55,7 @@ export function extract(root, config) {
     if (parse_errors.at(-1)?.path === file) continue;
     // Precompiled chunks (luac / LuaJIT bytecode) are not source.
     if (/^\x1bLua|^\x1bLJ/.test(sourceText)) { parse_errors.push({ path: file, message: 'Precompiled Lua bytecode; not analyzed.' }); continue; }
-    const scanned = scanFile(sourceText, loaders);
+    const scanned = scanFile(sourceText, loaders, options.classFunctions || ['class']);
     if (scanned.errors.length) { parse_errors.push({ path: file, message: scanned.errors.map(e => `line ${e.line}: ${e.message}`).join(' ').slice(0, 600) }); continue; }
     units.push({ file, text: sourceText, ...scanned });
   }
@@ -117,7 +117,7 @@ export function extract(root, config) {
       imports.push({ ...base, resolved: false });
     }
   }
-  const bound = bindLuaCalls(units);
+  const bound = bindLuaCalls(units, { loaders, factories: options.factories || [] });
   return {
     schema_version: 1,
     callModel: LUA_CALL_MODEL,
@@ -136,7 +136,7 @@ export function extract(root, config) {
         'A load inside a function body is lazy: it runs when the function is called, so it does not take part in load-time (error) import cycles.',
         'A module name maps to a file the way package.path usually does ("a.b.c" -> a/b/c.lua or a/b/c/init.lua) under lua.roots, otherwise by unique path suffix (shortest wins), then case-insensitively. Custom loaders can map names differently.',
         'Global variables, C#/Lua bindings (xLua, toLua, slua) and runtime module tables are not tracked; CS.* and generated wrappers are not dependencies.',
-        'Calls (lua-source-lexical-v1): every call is recorded. A target is recorded for f() naming a local or file-level function of the same file, for T.f()/T:f() naming a function defined on table T in the same file, for self:f() inside a method of T, and for M.f()/M:f() where M holds a resolved require whose module returns a table with that function. Metatables, inheritance, globals from other files and runtime assignment are not followed.',
+        'Calls (lua-source-lexical-v1): every call is recorded. Targets bind lexically: nearest local functions, same-file and unique global functions, T.f()/T:f() on same-file tables, required module tables and classes or tables known by global name, self:f() inside methods, up class() base chains (lua.classFunctions), and Factory(X):f() for lua.factories. Standard library and loader calls are lua-builtin. Fields, call results, hand-built metatables and engine bindings are not followed.',
         'Function complexity: 1 plus each if/elseif/while/for/repeat/and/or; nesting counts control blocks.',
       ],
     },
@@ -144,9 +144,14 @@ export function extract(root, config) {
 }
 
 export const LUA_CALL_MODEL = 'lua-source-lexical-v1';
+const LUA_OPTIONS = ['roots', 'loaders', 'extensions', 'generated', 'classFunctions', 'factories'];
+// Standard library and common runtime globals: calls to them are not project calls.
+const BUILTIN_FUNCTIONS = new Set(['assert', 'collectgarbage', 'dofile', 'error', 'getmetatable', 'ipairs', 'load', 'loadfile', 'loadstring', 'next', 'pairs', 'pcall', 'print',
+  'rawequal', 'rawget', 'rawlen', 'rawset', 'require', 'select', 'setmetatable', 'tonumber', 'tostring', 'type', 'unpack', 'xpcall', 'module', 'setfenv', 'getfenv']);
+const BUILTIN_TABLES = new Set(['string', 'table', 'math', 'os', 'io', 'coroutine', 'debug', 'utf8', 'bit', 'bit32', 'jit', 'package']);
 
 // Lexical call binding; see the limitation text above and docs/LUA.md.
-function bindLuaCalls(units) {
+function bindLuaCalls(units, { loaders, factories }) {
   const functions = [], byFile = new Map();
   for (const unit of units) {
     const position = lineIndex(unit.text);
@@ -162,37 +167,94 @@ function bindLuaCalls(units) {
       functions.push(record);
       if (record.sourceRange) list.push(record);
     }
-    byFile.set(unit.file, { list, moduleName: unit.moduleName });
+    byFile.set(unit.file, { list, unit, byName: groupBy(list, fn => fn.qualname) });
   }
-  const named = (file, names) => (byFile.get(file)?.list || []).filter(fn => names.includes(fn.qualname));
+  const named = (file, names) => names.flatMap(name => byFile.get(file)?.byName.get(name) || []);
+  // Global functions: non-local, file-level definitions whose root name is not
+  // a file-level local (function ed.log(), function _T()).
+  const globals = new Map();
+  for (const { list, unit } of byFile.values()) for (const fn of list) {
+    if (fn.syntaxKind !== 'function' || fn.qualname.includes('/') || unit.fileLocals.has(fn.qualname.split(/[.:]/)[0])) continue;
+    const key = fn.qualname.replace(':', '.');
+    globals.set(key, [...(globals.get(key) || []), fn]);
+  }
+  // Classes from class("Name", Base): identity is (file, table variable).
+  const classes = new Map(), classesByName = new Map();
+  const classKey = (file, table) => `${file}\0${table}`;
+  for (const unit of units) for (const decl of unit.classes) {
+    const cls = { file: unit.file, table: decl.lhs, base: decl.base, unit };
+    classes.set(classKey(unit.file, decl.lhs), cls);
+    for (const name of new Set([decl.name, decl.local ? null : decl.lhs].filter(Boolean))) classesByName.set(name, [...(classesByName.get(name) || []), cls]);
+  }
+  const tableOf = (file, table) => classes.get(classKey(file, table)) || { file, table, base: null, unit: byFile.get(file)?.unit };
+  const moduleTable = target => { const module = byFile.get(target)?.unit.moduleName; return module ? tableOf(target, module) : null; };
+  // A name chain as written in `unit`: required module, file-level table, or a
+  // class / table known by its global name.
+  const tableNamed = (unit, chain) => {
+    const target = unit.moduleVars?.get(chain);
+    if (target) return moduleTable(target);
+    if (target === null) return null;
+    if (!chain.includes('.') && (unit.fileLocals.has(chain) || classes.has(classKey(unit.file, chain)) || byFile.get(unit.file)?.list.some(fn => fn.qualname.startsWith(`${chain}.`) || fn.qualname.startsWith(`${chain}:`)))) return tableOf(unit.file, chain);
+    const known = classesByName.get(chain);
+    return known?.length === 1 ? known[0] : null;
+  };
+  const baseOf = cls => cls.base && cls.unit ? tableNamed(cls.unit, cls.base) : null;
+  // Methods along the class chain, most derived first.
+  const methodOf = (cls, name) => {
+    const seen = new Set();
+    for (let level = cls; level && !seen.has(classKey(level.file, level.table)) && seen.size < 12; level = baseOf(level)) {
+      seen.add(classKey(level.file, level.table));
+      const found = named(level.file, [`${level.table}.${name}`, `${level.table}:${name}`]);
+      if (found.length) return found;
+    }
+    return [];
+  };
+  const factorySet = new Set(factories), loaderSet = new Set(loaders);
   const calls = [];
   for (const unit of units) {
     for (const call of unit.calls) {
       const start = unit.position(call.start), end = unit.position(call.end);
       const base = { file: unit.file, line: start.line, column: start.column, endLine: end.line, endColumn: end.column };
-      let candidates = null;
+      let candidates = null, reason = null;
       const { segments } = call;
       const last = segments.at(-1);
+      const table = segments.slice(0, -1).join('.');
       if (call.receiver === 'bare') {
-        if (!unit.moduleVars?.has(last)) {
-          for (const outer of call.functions) { const hit = named(unit.file, [`${outer}/${last}`]); if (hit.length) { candidates = hit; break; } }
+        if (loaderSet.has(last) || (BUILTIN_FUNCTIONS.has(last) && !named(unit.file, [last]).length)) reason = 'lua-builtin';
+        else if (!unit.moduleVars?.has(last)) {
+          for (const outer of call.functions) {
+            const hit = named(unit.file, [`${outer}/${last}`]);
+            // Several local functions of one name: the nearest one declared before the call.
+            if (hit.length) { const before = hit.filter(fn => fn.line <= base.line); candidates = before.length ? [before.reduce((a, b) => (b.line > a.line ? b : a))] : hit; break; }
+          }
           candidates ??= named(unit.file, [last]);
+          if (!candidates.length) candidates = globals.get(last) || [];
         }
       } else if (call.receiver === 'qualified') {
-        const table = segments.slice(0, -1).join('.');
         if (table === 'self') {
           const method = call.functions.find(q => !q.includes('/') && /[.:]/.test(q));
-          if (method) { const owner = method.replace(/[.:][^.:]+$/, ''); candidates = named(unit.file, [`${owner}.${last}`, `${owner}:${last}`]); }
-        } else if (segments.length === 2 && unit.moduleVars?.get(table)) {
-          const target = unit.moduleVars.get(table), module = byFile.get(target)?.moduleName;
-          candidates = module ? named(target, [`${module}.${last}`, `${module}:${last}`]) : [];
-        } else candidates = named(unit.file, [`${table}.${last}`, `${table}:${last}`]);
+          candidates = method ? methodOf(tableOf(unit.file, method.replace(/[.:][^.:]+$/, '')), last) : null;
+        } else if (BUILTIN_TABLES.has(segments[0]) && segments.length === 2 && !unit.fileLocals.has(segments[0])) reason = 'lua-builtin';
+        else {
+          const cls = tableNamed(unit, table);
+          candidates = cls ? methodOf(cls, last) : [];
+          if (!candidates.length) candidates = globals.get(`${table}.${last}`) || [];
+        }
+      } else if (call.factory && factorySet.has(call.factory.callee.replace(':', '.')) && segments.length === 1) {
+        const cls = tableNamed(unit, call.factory.arg);
+        candidates = cls ? methodOf(cls, last) : [];
       }
       if (candidates?.length === 1) {
         const fn = candidates[0];
         calls.push({ ...base, resolution: 'lua-source-function', target: { file: fn.file, name: fn.name, line: fn.sourceRange.line, column: fn.sourceRange.column } });
-      } else calls.push({ ...base, resolution: 'unresolved', reason: candidates === null ? 'unsupported-callee' : candidates.length ? 'ambiguous-binding' : 'no-local-function-binding' });
+      } else calls.push({ ...base, resolution: 'unresolved', reason: reason ?? (candidates === null ? 'unsupported-callee' : candidates.length ? 'ambiguous-binding' : 'no-local-function-binding') });
     }
   }
   return { functions, calls };
+}
+
+function groupBy(list, key) {
+  const map = new Map();
+  for (const item of list) { const k = key(item); map.set(k, [...(map.get(k) || []), item]); }
+  return map;
 }

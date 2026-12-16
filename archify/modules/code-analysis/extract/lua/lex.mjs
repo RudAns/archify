@@ -14,7 +14,8 @@ export function lex(text) {
     const start = i + m[0].length;
     const end = text.indexOf(close, start);
     const body = text.slice(start, end < 0 ? n : end);
-    for (const c of body) if (c === '\n') line += 1;
+    // Same line breaks as everywhere else: \r\n, \n and a lone \r.
+    line += (body.match(/\r\n?|\n/g) || []).length;
     i = end < 0 ? n : end + close.length;
     return { body, closed: end >= 0 };
   };
@@ -48,7 +49,7 @@ export function lex(text) {
         if (d === '\\') {
           const e = text[i + 1];
           if (e === 'z') { i += 2; while (i < n && /\s/.test(text[i])) { nl(text[i]); i += 1; } continue; }
-          if (e === '\n' || e === '\r') { nl(e); value += '\n'; i += 2; continue; }
+          if (e === '\n' || e === '\r') { line += 1; value += '\n'; i += (e === '\r' && text[i + 2] === '\n') || (e === '\n' && text[i + 2] === '\r') ? 3 : 2; continue; }
           value += { n: '\n', t: '\t', r: '\r', '\\': '\\', '"': '"', "'": "'" }[e] ?? e;
           i += 2;
           continue;

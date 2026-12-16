@@ -6,10 +6,38 @@ import { lex } from './lex.mjs';
 const BRANCH = new Set(['if', 'elseif', 'while', 'for', 'repeat', 'and', 'or']);
 const KEYWORDS = new Set(['and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function', 'goto', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while']);
 
-export function scanFile(text, loaders = ['require']) {
+export function scanFile(text, loaders = ['require'], classFunctions = ['class']) {
   const { tokens, errors } = lex(text);
+  const classSet = new Set(classFunctions);
+  const classes = []; // { lhs, local, name, base, line }
+  const fileLocals = new Set(); // names declared `local` at file level
   const loads = [];
   const calls = [];
+  // Dotted name chain made of tokens from..to (ids joined by . or :), or null.
+  const chainText = (from, to) => {
+    let out = '';
+    for (let j = from; j <= to; j++) {
+      const tk = at(j);
+      if ((j - from) % 2 === 0) { if (tk?.type !== 'id' || KEYWORDS.has(tk.value)) return null; out += tk.value; }
+      else { if (!isP(j, '.') && !isP(j, ':')) return null; out += tk.value; }
+    }
+    return out || null;
+  };
+  // The argument list opened at index open: first two arguments when each is
+  // a string literal or a plain name chain.
+  const simpleArgs = open => {
+    const args = []; let from = open + 1, d = 0;
+    for (let j = open + 1; j < tokens.length; j++) {
+      if (isP(j, '(') || isP(j, '{') || isP(j, '[')) d += 1;
+      else if ((isP(j, ')') || isP(j, '}') || isP(j, ']')) && d > 0) d -= 1;
+      else if (d === 0 && (isP(j, ',') || isP(j, ')'))) {
+        args.push(j - 1 === from && at(from)?.type === 'string' ? { string: at(from).value } : { chain: chainText(from, j - 1) });
+        if (isP(j, ')') || args.length === 2) break;
+        from = j + 1;
+      }
+    }
+    return args;
+  };
   let moduleName = null;
   const functions = [];
   const blocks = []; // { kind, fn }
@@ -39,6 +67,20 @@ export function scanFile(text, loaders = ['require']) {
         const literal = isP(k + 1, '(') && at(k + 2)?.type === 'string' ? at(k + 2) : at(k + 1)?.type === 'string' ? at(k + 1) : null;
         if (literal) loads.push({ kind: 'file', loader: t.value, specifier: literal.value, line: t.line, lazy: stack.length > 0 });
       }
+      if (t.value === 'local' && blocks.length === 0) {
+        if (isK(k + 1, 'function') && at(k + 2)?.type === 'id') fileLocals.add(at(k + 2).value);
+        else for (let j = k + 1; at(j)?.type === 'id'; j += 2) { fileLocals.add(at(j).value); if (!isP(j + 1, ',')) break; }
+      }
+      // X = class("Name", Base)  /  local X = class("Name", Base)
+      if (classSet.has(t.value) && isP(k + 1, '(') && isP(k - 1, '=')) {
+        let lhsStart = k - 2;
+        while ((isP(lhsStart - 1, '.') || isP(lhsStart - 1, ':')) && at(lhsStart - 2)?.type === 'id') lhsStart -= 2;
+        const lhs = chainText(lhsStart, k - 2);
+        if (lhs) {
+          const [first, second] = simpleArgs(k + 1);
+          classes.push({ lhs, local: isK(lhsStart - 1, 'local'), name: first?.string ?? null, base: second?.chain ?? null, line: t.line });
+        }
+      }
       // return M  at file level names the module's table.
       if (t.value === 'return' && blocks.length === 0 && at(k + 1)?.type === 'id' && !KEYWORDS.has(at(k + 1).value) && (!at(k + 2) || isP(k + 2, ';'))) moduleName = at(k + 1).value;
       // Calls: name(…), name"s", name{…} at the end of a name chain a.b.c / a.b:c.
@@ -56,7 +98,19 @@ export function scanFile(text, loaders = ['require']) {
             let d = 0;
             for (let j = k + 1; j < tokens.length; j++) { if (isP(j, open)) d += 1; else if (isP(j, close)) { d -= 1; if (d === 0) { endIndex = j; break; } } }
           }
-          calls.push({ segments, method: separators.at(-1) === ':', receiver: afterExpression ? 'expression' : segments.length === 1 ? 'bare' : 'qualified',
+          // Factory(Arg):M() — the call result is the receiver.
+          let factory = null;
+          if (afterExpression && isP(head - 2, ')')) {
+            let d = 0, open = -1;
+            for (let j = head - 2; j >= 0; j--) { if (isP(j, ')')) d += 1; else if (isP(j, '(')) { d -= 1; if (d === 0) { open = j; break; } } }
+            if (open > 0 && at(open - 1)?.type === 'id') {
+              let calleeStart = open - 1;
+              while ((isP(calleeStart - 1, '.') || isP(calleeStart - 1, ':')) && at(calleeStart - 2)?.type === 'id') calleeStart -= 2;
+              const callee = chainText(calleeStart, open - 1), arg = simpleArgs(open)[0];
+              if (callee && (arg?.chain || arg?.string)) factory = { callee, arg: arg.chain ?? arg.string };
+            }
+          }
+          calls.push({ segments, factory, method: separators.at(-1) === ':', receiver: afterExpression ? 'expression' : segments.length === 1 ? 'bare' : 'qualified',
             start: at(head).start, end: at(endIndex).end, line: at(head).line, functions: stack.map(open => open.fn.qualname).reverse() });
         }
       }
@@ -113,7 +167,7 @@ export function scanFile(text, loaders = ['require']) {
     }
   }
   if (blocks.length) errors.push({ line: at(tokens.length - 1)?.line || 1, message: `${blocks.length} block(s) not closed with 'end'.` });
-  return { loads, calls, moduleName, functions: functions.filter(fn => fn.endLine).map(({ named, ...fn }) => ({ ...fn, deepestLine: Math.min(Math.max(fn.deepestLine, fn.line), fn.endLine) })), errors };
+  return { loads, calls, moduleName, classes, fileLocals, functions: functions.filter(fn => fn.endLine).map(({ named, ...fn }) => ({ ...fn, deepestLine: Math.min(Math.max(fn.deepestLine, fn.line), fn.endLine) })), errors };
 
   function count() { const open = current(); if (open) open.fn.complexity += 1; }
   function bump(lineNo) { const open = current(); if (open && depth > open.fn.nesting) { open.fn.nesting = depth; open.fn.deepestLine = lineNo; } }

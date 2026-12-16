@@ -38,15 +38,26 @@ pass `--language lua` or `--language csharp`.
 (`resolution: "lua-source-function"`) is recorded when exactly one function
 matches:
 
-- `f()`: a local function of an enclosing function, else a function named `f`
-  defined at file level in the same file;
-- `T.f()` / `T:f()`: a function defined as `T.f` or `T:f` in the same file;
-- `self:f()` / `self.f()` inside `function T:g()`: `T.f` or `T:f` in the same file;
-- `M.f()` / `M:f()` where `M = require "m"` (or a configured loader) resolved
-  to a file that ends with `return T` and defines `T.f` or `T:f`.
+- `f()`: the nearest local function of an enclosing function declared before
+  the call, else a function `f` defined at file level in the same file, else
+  a unique global function `f` defined in another file;
+- `T.f()` / `T:f()`: `T.f` or `T:f` on a table or class of the same file, a
+  required module's returned table, or a class or global table known by its
+  global name (`ed.Mvc.GetProxy`), then up its `class()` base chain;
+- `self:f()` / `self.f()` inside `function T:g()`: `T.f`/`T:f`, then up the
+  base chain of `T`;
+- `Factory(X):f()` where `Factory` is listed in `lua.factories` and `X` names a
+  class: `f` of that class (service-locator style `GetProxy(X):f()`).
 
-Other calls (globals from other files, values returned by calls, metatable or
-inherited methods) are `unresolved`. Question mode (`archify task question`)
+Classes are tables created by a function listed in `lua.classFunctions`
+(default `class`) as `local X = class("Name", Base)`; `Base` may be a required
+module, a table of the same file or a class known by its global name. Calls of
+the standard library (`print`, `pairs`, `string.*`, `table.*`, …) and of the
+loader functions are `unresolved` with reason `lua-builtin`. Other calls
+(values returned by calls, fields such as `self.view:Show()`, metatables set up
+by hand, engine bindings) are `unresolved`.
+
+Question mode (`archify task question`)
 accepts Lua entries.
 
 ## Resolving module names
@@ -73,7 +84,9 @@ that match no file (standard libraries, C modules, engine bindings) count as
     "roots": ["Assets/Lua", "Assets/LuaScripts"],
     "loaders": ["require", "import"],
     "extensions": [".lua", ".lua.txt", ".lua.bytes"],
-    "generated": ["**/Gen/**"]
+    "generated": ["**/Gen/**"],
+    "classFunctions": ["class"],
+    "factories": ["ed.Mvc.GetProxy"]
   }
 }
 ```

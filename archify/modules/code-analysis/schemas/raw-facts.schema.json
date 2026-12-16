@@ -964,7 +964,8 @@
               "cpp-function-pointer",
               "cpp-macro-expansion",
               "cpp-template",
-              "cpp-context-dependent"
+              "cpp-context-dependent",
+                "lua-builtin"
             ]
           },
           "contexts": {
