@@ -1,0 +1,6 @@
+{"root":"MaterialDesignInXamlToolkit","language":"csharp","productCalls":8180,"productBound":2153,"pct":26.3,"nameMismatch":0,"bad":[]}
+{"root":"jellyfin","language":"csharp","productCalls":35378,"productBound":8478,"pct":24,"nameMismatch":0,"bad":[]}
+{"root":"BoatAttack","language":"csharp","productCalls":1978,"productBound":442,"pct":22.3,"nameMismatch":0,"bad":[]}
+{"root":"tolua","language":"csharp","productCalls":10523,"productBound":6718,"pct":63.8,"nameMismatch":0,"bad":[]}
+{"root":"tolua","language":"lua","productCalls":6314,"productBound":1144,"pct":18.1,"pctNoBuiltin":21.6,"nameMismatch":0,"bad":[]}
+{"root":"kong","language":"lua","productCalls":19436,"productBound":3709,"pct":19.1,"pctNoBuiltin":27.5,"nameMismatch":0,"bad":[]}
