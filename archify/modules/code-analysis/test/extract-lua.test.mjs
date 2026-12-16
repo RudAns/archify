@@ -251,3 +251,27 @@ test('lua: test stubs and code outside lua.roots do not capture global calls; pr
   const rows = facts.calls.filter(c => c.file === 'Binary/Src/Use.lua').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : `${c.target.file}:${c.target.name}`]);
   assert.deepEqual(rows, [[1, 'Binary/Src/Fw.lua:warn'], [2, 'Binary/Src/Fw.lua:clamp'], [3, 'lua-builtin'], [4, 'Binary/Src/Lang.lua:_T']]);
 });
+
+test('lua: *_test / *Test files are tests, roots exclude outside globals, table fields are not globals', t => {
+  const root = fixture(t, {
+    'Src/Fw.lua': 'function class(name, base) end\nfunction table.clear(t) end\n',
+    'Src/Map/LodOfflineTest.lua': 'function class(name) end\nfunction table.clear(t) end\n',
+    'Src/Map/object_behavior_test.lua': 'function CloseView() end\n',
+    'docs/samples/stub.lua': 'function Vector3(x, y, z) end\n',
+    'Src/Mail/MailConfig.lua': 'Mail = { { id = 1, handler = function(m) end }, { id = 2, handler = function(m) end } }\nfunction handler(e) end\n',
+    'Src/Use.lua': 'class("A")\ntable.clear({})\nCloseView()\nVector3(0, 0, 0)\nhandler(1)\n',
+  });
+  const facts = capture(root, { lua: { roots: ['Src'] } });
+  const roles = Object.fromEntries(facts.files.map(f => [f.path, f.role]));
+  assert.equal(roles['Src/Map/LodOfflineTest.lua'], 'test');
+  assert.equal(roles['Src/Map/object_behavior_test.lua'], 'test');
+  assert.equal(roles['Src/Use.lua'], 'source');
+  const rows = facts.calls.filter(c => c.file === 'Src/Use.lua').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : `${c.target.file}:${c.target.name}@${c.target.line}`]);
+  assert.deepEqual(rows, [[1, 'Src/Fw.lua:class@1'], [2, 'Src/Fw.lua:clear@2'], [3, 'no-local-function-binding'], [4, 'no-local-function-binding'], [5, 'Src/Mail/MailConfig.lua:handler@2']]);
+  // Two product definitions stay ambiguous unless lua.prefer picks a file.
+  fs.mkdirSync(path.join(root, 'Src/Server'));
+  fs.writeFileSync(path.join(root, 'Src/Server/Support.lua'), 'function class(name) end\n');
+  const call = config => capture(root, { lua: { roots: ['Src'], ...config } }).calls.find(c => c.file === 'Src/Use.lua' && c.line === 1);
+  assert.equal(call({}).reason, 'ambiguous-binding');
+  assert.equal(call({ prefer: ['Src/Fw.lua'] }).target.file, 'Src/Fw.lua');
+});

@@ -12,11 +12,20 @@ import { lineIndex } from '../shared/positions.mjs';
 import { createHash } from 'node:crypto';
 
 export const id = 'lua';
-export const REVISION = 2;
+export const REVISION = 3;
 export const PARSER = 'archify-lua-scanner@1';
 const DEFAULT_EXTENSIONS = ['.lua', '.lua.txt', '.lua.bytes'];
 // Unity ignores hidden folders, folders ending in ~ (package Samples~) and cvs folders.
 const EXCLUDES = ['Library/**', 'Temp/**', 'Logs/**', '**/bin/**', '**/obj/**', '**/.*/**', '**/*~/**', '**/cvs/**'];
+// Lua test files by naming convention (busted, luaunit, project-local
+// offline tests), on top of config.roles.test.
+const LUA_TEST_NAME = /(?:^test_|_test$|_spec$|_regression$|[a-z0-9]Tests?$)/;
+const LUA_TEST_DIR = /(?:^|\/)(?:spec|specs)\//;
+export const isLuaTest = (file, extensions = DEFAULT_EXTENSIONS) => {
+  const ext = extensions.filter(e => file.endsWith(e)).sort((a, b) => b.length - a.length)[0] || '';
+  const base = file.slice(file.lastIndexOf('/') + 1, file.length - ext.length);
+  return LUA_TEST_NAME.test(base) || LUA_TEST_DIR.test(file);
+};
 const extensionsOf = config => config.lua?.extensions || DEFAULT_EXTENSIONS;
 export const isLuaSource = (file, extensions = DEFAULT_EXTENSIONS) => extensions.some(ext => file.endsWith(ext));
 export const luaInclude = (include, extensions = DEFAULT_EXTENSIONS) => [...(include || ['**/*']), ...extensions.map(ext => `**/*${ext}`).filter(g => !(include || []).includes(g))];
@@ -51,7 +60,7 @@ export function extract(root, config) {
       catch { sourceText = bytes.toString('utf8'); parse_errors.push({ path: file, message: 'Lua source is neither UTF-8 nor GB18030; this file could not be decoded.' }); }
     }
     const baseRole = classifyRole(file, config.roles);
-    files.push({ path: file, sourceText, loc: lineCount(sourceText), role: baseRole === 'source' && generated(file) ? 'generated' : baseRole });
+    files.push({ path: file, sourceText, loc: lineCount(sourceText), role: baseRole !== 'source' ? baseRole : generated(file) ? 'generated' : isLuaTest(file, extensions) ? 'test' : baseRole });
     if (parse_errors.at(-1)?.path === file) continue;
     // Precompiled chunks (luac / LuaJIT bytecode) are not source.
     if (/^\x1bLua|^\x1bLJ/.test(sourceText)) { parse_errors.push({ path: file, message: 'Precompiled Lua bytecode; not analyzed.' }); continue; }
@@ -118,7 +127,7 @@ export function extract(root, config) {
     }
   }
   const roleOf = new Map(files.map(file => [file.path, file.role]));
-  const bound = bindLuaCalls(units, { loaders, factories: options.factories || [], roots, roleOf });
+  const bound = bindLuaCalls(units, { loaders, factories: options.factories || [], roots, roleOf, prefer: matcher(options.prefer || []) });
   return {
     schema_version: 1,
     callModel: LUA_CALL_MODEL,
@@ -145,27 +154,35 @@ export function extract(root, config) {
 }
 
 export const LUA_CALL_MODEL = 'lua-source-lexical-v1';
-const LUA_OPTIONS = ['roots', 'loaders', 'extensions', 'generated', 'classFunctions', 'factories'];
+const LUA_OPTIONS = ['roots', 'loaders', 'extensions', 'generated', 'classFunctions', 'factories', 'prefer'];
 // Standard library and common runtime globals: calls to them are not project calls.
 const BUILTIN_FUNCTIONS = new Set(['assert', 'collectgarbage', 'dofile', 'error', 'getmetatable', 'ipairs', 'load', 'loadfile', 'loadstring', 'next', 'pairs', 'pcall', 'print',
   'rawequal', 'rawget', 'rawlen', 'rawset', 'require', 'select', 'setmetatable', 'tonumber', 'tostring', 'type', 'unpack', 'xpcall', 'module', 'setfenv', 'getfenv']);
 const BUILTIN_TABLES = new Set(['string', 'table', 'math', 'os', 'io', 'coroutine', 'debug', 'utf8', 'bit', 'bit32', 'jit', 'package']);
 
 // Lexical call binding; see the limitation text above and docs/LUA.md.
-function bindLuaCalls(units, { loaders, factories, roots, roleOf }) {
+function bindLuaCalls(units, { loaders, factories, roots, roleOf, prefer }) {
   // Global definitions come from product sources only: tests, docs and
-  // generated files often stub globals (ed.warn = function() end). Inside
-  // lua.roots wins over outside when both define a name.
+  // generated files often stub globals (ed.warn = function() end). With
+  // lua.roots set, only definitions inside the roots are global candidates.
   const product = file => roleOf.get(file) === 'source';
   const inRoots = file => roots.some(root => !root || file.startsWith(`${root}/`));
-  const preferred = list => { const rooted = list.filter(item => inRoots(item.file)); return rooted.length ? rooted : list; };
+  // Among several definitions, files matching lua.prefer win (function class()
+  // in the framework file over a server-side copy).
+  const preferred = list => {
+    const scoped = roots.length ? list.filter(item => inRoots(item.file)) : list;
+    if (scoped.length < 2) return scoped;
+    const chosen = scoped.filter(item => prefer(item.file));
+    return chosen.length ? chosen : scoped;
+  };
   const functions = [], byFile = new Map();
   for (const unit of units) {
     const position = lineIndex(unit.text);
     unit.position = position;
     const list = [];
-    for (const { _start, _end, ...fn } of unit.functions) {
+    for (const { _start, _end, tableField, ...fn } of unit.functions) {
       const record = { file: unit.file, ...fn };
+      if (tableField) Object.defineProperty(record, 'tableField', { value: true });
       if (_start !== undefined && _end !== undefined) {
         const start = position(_start), end = position(_end);
         if (start.line === fn.line && end.line === fn.endLine) record.sourceRange = { line: start.line, column: start.column, endLine: end.line, endColumn: end.column,
@@ -181,7 +198,7 @@ function bindLuaCalls(units, { loaders, factories, roots, roleOf }) {
   // a file-level local (function ed.log(), function _T()).
   const globals = new Map();
   for (const { list, unit } of byFile.values()) for (const fn of list) {
-    if (fn.syntaxKind !== 'function' || fn.qualname.includes('/') || unit.fileLocals.has(fn.qualname.split(/[.:]/)[0]) || !product(unit.file)) continue;
+    if (fn.syntaxKind !== 'function' || fn.tableField || fn.qualname.includes('/') || unit.fileLocals.has(fn.qualname.split(/[.:]/)[0]) || !product(unit.file)) continue;
     const key = fn.qualname.replace(':', '.');
     globals.set(key, [...(globals.get(key) || []), fn]);
   }
@@ -235,7 +252,7 @@ function bindLuaCalls(units, { loaders, factories, roots, roleOf }) {
             // Several local functions of one name: the nearest one declared before the call.
             if (hit.length) { const before = hit.filter(fn => fn.line <= base.line); candidates = before.length ? [before.reduce((a, b) => (b.line > a.line ? b : a))] : hit; break; }
           }
-          candidates ??= named(unit.file, [last]);
+          candidates ??= named(unit.file, [last]).filter(fn => !fn.tableField);
           if (!candidates.length) candidates = preferred(globals.get(last) || []);
         }
       } else if (call.receiver === 'qualified') {

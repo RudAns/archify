@@ -48,9 +48,12 @@ export function scanFile(text, loaders = ['require'], classFunctions = ['class']
   let depth = 0; // nesting of control blocks inside the current function
   const stack = []; // open functions: { fn, depth }
   const current = () => stack[stack.length - 1];
+  const braces = []; // open table constructors: function nesting level at `{`
 
   for (let k = 0; k < tokens.length; k++) {
     const t = at(k);
+    if (t.type === 'punct' && t.value === '{') braces.push(stack.length);
+    else if (t.type === 'punct' && t.value === '}') braces.pop();
     if (t.type === 'id') {
       // require "a.b" / require("a.b") / require 'a' and configured loaders
       if (loaderSet.has(t.value) && !isP(k - 1, '.') && !isP(k - 1, ':')) {
@@ -127,10 +130,13 @@ export function scanFile(text, loaders = ['require'], classFunctions = ['class']
           while ((isP(s - 1, '.') || isP(s - 1, ':')) && at(s - 2)?.type === 'id') { parts.unshift(at(s - 2).value, at(s - 1).value); s -= 2; }
           name = parts.join('');
         } else if (isP(k - 1, '=') && isP(k - 2, ']')) name = null;
+        // { handler = function() end }: a table field, not a global definition.
+        const tableField = !!name && !name.includes('.') && !name.includes(':') && isP(k - 1, '=') && braces.at(-1) === stack.length
+          && (isP(k - 3, '{') || isP(k - 3, ',') || isP(k - 3, ';'));
         const outer = stack.length ? [stack[stack.length - 1].fn.qualname] : [];
         const shortName = name ? name.split(/[.:]/).pop() : '(anonymous)';
         const fn = { _start: t.start, name: shortName, qualname: [...outer, name || `(anonymous@${t.line})`].join('/'), syntaxKind: name ? (isK(k - 1, 'local') ? 'localFunction' : 'function') : 'anonymous',
-          line: t.line, complexity: 1, nesting: 0, deepestLine: t.line, named: !!name };
+          line: t.line, complexity: 1, nesting: 0, deepestLine: t.line, named: !!name, ...(tableField ? { tableField } : {}) };
         functions.push(fn);
         stack.push({ fn, depth });
         blocks.push({ kind: 'function', fn });

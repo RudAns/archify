@@ -51,8 +51,14 @@ matches:
 
 Global functions, global tables and classes known by their global name are
 indexed from product sources only (files whose role is `source`, so test and
-generated files that stub globals are ignored); when a name is defined both
-inside and outside `lua.roots`, the definitions inside win. A project's own
+generated files that stub globals are ignored). Besides `roles.test`, Lua files
+named `test_*`, `*_test`, `*_spec`, `*_regression` or `*Test`/`*Tests`, and
+files under `spec/` folders, are tests. When `lua.roots` is set, only
+definitions inside the roots are candidates. Functions written as table fields
+(`{ handler = function() end }`) are not globals. When several product files
+define the same global, the call stays `ambiguous-binding` unless one of them
+matches `lua.prefer` (for example the framework file that defines `class`). A
+project's own
 extensions of standard tables (`function math.clamp(...)`) bind like other
 globals.
 
@@ -93,7 +99,8 @@ that match no file (standard libraries, C modules, engine bindings) count as
     "extensions": [".lua", ".lua.txt", ".lua.bytes"],
     "generated": ["**/Gen/**"],
     "classFunctions": ["class"],
-    "factories": ["app.Services.Get"]
+    "factories": ["app.Services.Get"],
+    "prefer": ["Assets/Lua/Framework/Functions.lua"]
   }
 }
 ```
@@ -109,7 +116,7 @@ with the `generated` role.
   `lua.roots` to match the project's search path.
 - Globals, runtime module tables and C#/Lua binding layers (xLua, toLua, slua
   and generated wrappers, `CS.*`) are not dependencies.
-- Calls bind lexically only (see Calls): metatables, inheritance, globals
-  defined in other files and runtime reassignment are not followed.
+- Calls bind lexically only (see Calls): metatables set up by hand, values
+  returned by calls and runtime reassignment of globals are not followed.
 - Complexity is 1 plus each `if`, `elseif`, `while`, `for`, `repeat`, `and`
   and `or`; nesting counts control blocks.
