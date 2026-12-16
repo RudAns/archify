@@ -90,7 +90,7 @@ The adapter can also run on its own and write only the raw facts, for tools
 that consume dependency evidence outside Archify:
 
 ```sh
-node modules/code-analysis/extract/csharp/standalone.mjs /path/to/csharp-repo --out csharp-facts.json
+node modules/code-analysis/bin/csharp-facts.mjs /path/to/csharp-repo --out csharp-facts.json
 ```
 
 The output is the same schema-checked `raw-facts` document a `check` run
