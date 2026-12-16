@@ -376,3 +376,46 @@ test('csharp: calls bind bare, this., local-function and qualified static calls 
   assert.equal(heal.targetNavigation.status, 'valid');
   assert.equal(calls.records.find(r => r.fact.target?.name === 'Add').targetNavigation.status, 'valid');
 });
+
+test('csharp: calls bind through declared value types, base classes, type arguments and extern methods', t => {
+  const root = fixture(t, {
+    'Lib.cs': [
+      'using System.Runtime.InteropServices;',
+      'namespace L {',
+      '  public class Base { protected void Spawn(int n) {} public virtual void Tick() {} }',
+      '  public class Enemy : Base { public void Hit(int d) {} public Enemy Next { get; set; } }',
+      '  public class Mgr { public static Mgr Instance { get; } = new Mgr(); public void Run() {} }',
+      '  public static class Native { [DllImport("x")] public static extern int lua_gettop(System.IntPtr L); }',
+      '  public static class Check { public static T Get<T>(int i) => default; public static object Get(int i) => null; public static object Get(string s) => null; }',
+      '}',
+    ].join('\n'),
+    'Game.cs': [
+      'using L;',
+      'class Game : Base {',
+      '  Enemy target;',
+      '  void Loop(Enemy other) {',
+      '    target.Hit(1);',
+      '    other.Hit(2);',
+      '    var e = new Enemy();',
+      '    e.Hit(3);',
+      '    target.Next.Hit(4);',
+      '    Mgr.Instance.Run();',
+      '    Spawn(5);',
+      '    Native.lua_gettop(default);',
+      '    Check.Get<Enemy>(1);',
+      '    Check.Get(1);',
+      '    unknown.Hit(6);',
+      '    target.Tick();',
+      '  }',
+      '}',
+    ].join('\n'),
+  });
+  const facts = capture(root);
+  const rows = facts.calls.filter(c => c.file === 'Game.cs').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : c.target.name]);
+  assert.deepEqual(rows, [
+    [5, 'Hit'], [6, 'Hit'], [8, 'Hit'], [9, 'Hit'], [10, 'Run'], [11, 'Spawn'], [12, 'lua_gettop'], [13, 'Get'],
+    [14, 'ambiguous-binding'], [15, 'unsupported-callee'], [16, 'Tick'],
+  ]);
+  assert.equal(facts.calls.find(c => c.file === 'Game.cs' && c.line === 13).target.line, 7);
+  assert.ok(facts.functions.some(f => f.name === 'lua_gettop' && f.syntaxKind === 'externMethod'));
+});

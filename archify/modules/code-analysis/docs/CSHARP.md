@@ -137,15 +137,24 @@ exact range. A target (`resolution: "csharp-source-method"`) is recorded only
 when the name leaves one candidate:
 
 - `M(...)` or `this.M(...)`: a local function of an enclosing function, else
-  the methods named `M` in the innermost enclosing type that declares `M`
-  (all `partial` parts);
-- `T.M(...)` where `T` binds to one analyzed type: its static methods named `M`.
+  the methods named `M` in the enclosing type (all `partial` parts) or its
+  analyzed base classes, most derived first;
+- `T.M(...)` where `T` binds to one analyzed type: its static methods named `M`;
+- `value.M(...)`, `value.Member.M(...)` and `T.Member.M(...)` where `value` is
+  a local, parameter, field or property whose declared type (or
+  `var x = new T(...)`) binds to an analyzed type, following declared member
+  types along the chain.
 
 Candidates are filtered by argument count, honouring optional and `params`
-parameters; argument types are not compared, so overloads with the same count
-stay `ambiguous-binding`. Calls on values (`enemy.Hit()`, `GetComponent<T>()`
-results), inherited members (`GetComponent`, `StartCoroutine`), extension
-methods, delegates and events stay `unresolved`. Field initializers are not
+parameters, and by explicit type arguments (`Get<T>()`); argument types are
+not compared, so overloads with the same count stay `ambiguous-binding`. A call
+through a declared type names the declaration in that type or its bases; a
+`virtual`, `override` or interface call may run another implementation at run
+time. `extern` methods (`DllImport`) are recorded as functions with
+`syntaxKind: "externMethod"`. Calls on values of undeclared or external type
+(`GetComponent<T>()` results, `var` without `new`), inherited members of
+external base classes (`StartCoroutine`), extension methods, delegates and
+events stay `unresolved`. Field initializers are not
 scanned. Question mode (`archify task question`) can show callers and callees
 of a C# function from these records.
 

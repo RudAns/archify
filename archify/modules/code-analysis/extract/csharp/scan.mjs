@@ -29,7 +29,10 @@ export function scanFile(text) {
   const calls = []; // invocation sites, bound later (see calls.mjs)
   const declaredNames = new Set(); // member, local and parameter names declared in this file
   let arrowUntil = -1;
-  let declHeadAt = -1; // token index where the current expression-bodied member ends
+  let declHeadAt = -1;
+  let lastHead = null; // qualname of the latest function head (its parameters follow)
+  let parenDepth = 0; const parenStack = [];
+  const declarations = []; // { name, typeHead, scope: 'member'|'local', owner, fn } // token index where the current expression-bodied member ends
   let pendingFunction = null;
   let fileNamespace = null;
   let pending = null; // type or namespace waiting for its body
@@ -74,6 +77,12 @@ export function scanFile(text) {
     const token = at(k);
     if (token.type !== 'id' && token.type !== 'punct') continue;
     const prev = at(k - 1);
+    if (token.type === 'punct') {
+      if (token.value === '(') parenDepth += 1;
+      else if (token.value === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (token.value === '{') { parenStack.push(parenDepth); parenDepth = 0; }
+      else if (token.value === '}') parenDepth = parenStack.pop() ?? 0;
+    }
     if (token.value === '{') {
       if (pending) { frames.push(pending); pending = null; }
       else if (pendingFunction) { pendingFunction.start = k; functions.push(pendingFunction); frames.push({ kind: 'function', name: pendingFunction.name, fn: pendingFunction }); pendingFunction = null; }
@@ -84,9 +93,10 @@ export function scanFile(text) {
     if (token.value === '}') { const frame = frames.pop(); if (frame?.kind === 'function') frame.fn.end = k; continue; }
     if (token.type === 'id' && (top()?.kind === 'type' || top()?.kind === 'property' || inFunction()) && !(prev && prev.type === 'punct' && ['.', '?.', '::'].includes(prev.value))) {
       const head = functionHead(k);
-      if (head) declHeadAt = k;
+      if (head) { declHeadAt = k; lastHead = head.fn.qualname; }
       if (head) {
-        if (head.arrow !== null) { const end = expressionEnd(head.arrow); functions.push({ ...head.fn, start: head.arrow, end }); arrowUntil = Math.max(arrowUntil, end); }
+        if (head.extern !== undefined) functions.push({ ...head.fn, start: head.extern, end: head.extern });
+        else if (head.arrow !== null) { const end = expressionEnd(head.arrow); functions.push({ ...head.fn, start: head.arrow, end }); arrowUntil = Math.max(arrowUntil, end); }
         else pendingFunction = head.fn;
       }
     }
@@ -141,6 +151,7 @@ export function scanFile(text) {
       while (m >= 0 && at(m).type === 'id' && MODIFIERS.has(at(m).value)) { if (at(m).value === 'partial') partial = true; m -= 1; }
       declare(nameToken.value, arity.arity, partial, nameToken.line, at(j).value === 'record' ? 'record' : at(j).value, !!nameToken.cond);
       pending = { kind: 'type', name: nameToken.value, enum: at(j).value === 'enum', key: types.at(-1).key };
+      if (is(arity.next, ':') && isId(arity.next + 1) && !is(arity.next + 2, '::')) types.at(-1).baseHead = arity.next + 1;
       k = arity.next - 1;
       continue;
     }
@@ -199,15 +210,42 @@ export function scanFile(text) {
     if (!typeBefore) return false;
     return after.type === 'punct' ? [';', '=', '{', ',', '=>', ')'].includes(after.value) : after.value === 'in';
   }
+  // Remembers the declared type of a field, property, parameter or local so
+  // that calls on it (value.M()) can be bound by that type.
+  function recordDeclaration(k, next) {
+    let typeHead = null;
+    const prev = at(k - 1);
+    if (prev.type === 'id' && (prev.value === 'var' || prev.value === 'dynamic')) {
+      if (prev.value === 'var' && is(next, '=') && is(next + 1, 'new') && isId(next + 2)) typeHead = next + 2;
+    } else {
+      let end = k - 1;
+      if (is(end, '?')) end -= 1;
+      if (is(end, '>')) {
+        let depth = 0, j = end;
+        for (; j >= 0 && j > end - 200; j--) { if (is(j, '>')) depth += 1; else if (is(j, '<')) { depth -= 1; if (depth === 0) break; } }
+        end = j - 1;
+      }
+      if (isId(end) && !KEYWORDS.has(at(end).value)) {
+        let j = end;
+        while ((is(j - 1, '.') || is(j - 1, '::')) && isId(j - 2)) j -= 2;
+        typeHead = j;
+      }
+    }
+    if (typeHead === null) return;
+    const local = inFunction() || k <= arrowUntil;
+    const param = !local && parenDepth > 0;
+    declarations.push({ name: at(k).value, typeHead, scope: local || param ? 'local' : 'member', owner: ownerKey(),
+      fn: local ? (enclosingFunctions()[0] ?? lastHead) : param ? lastHead : null });
+  }
   function ownerKey() { for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'type') return frames[i].key; return null; }
   function ownerKeys() { const keys = []; for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'type') keys.push(frames[i].key); return keys; }
   function enclosingFunctions() { const names = []; for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'function') names.push(frames[i].fn.qualname); return names; }
   // `static` among the modifiers before a member's return type and name.
-  function hasStatic(k) {
+  function hasModifier(k, word) {
     for (let j = k - 1; j >= 0 && j > k - 40; j--) {
       const t = at(j);
       if (t.type === 'punct' && [';', '{', '}', ']'].includes(t.value)) return false;
-      if (t.type === 'id' && t.value === 'static') return true;
+      if (t.type === 'id' && t.value === word) return true;
     }
     return false;
   }
@@ -248,7 +286,7 @@ export function scanFile(text) {
     const open = arityAt(nameIndex + 1).next;
     if (!is(open, '(')) return;
     const { items, end } = listItems(open);
-    calls.push({ name, segments, receiver, argCount: items.length, line: at(head).line, start: at(head).start, end: at(end).start + 1,
+    calls.push({ name, segments, receiver, argCount: items.length, typeArgs: arityAt(nameIndex + 1).arity, line: at(head).line, start: at(head).start, end: at(end).start + 1,
       ownerKeys: ownerKeys(), functions: enclosingFunctions(), reference, conditional: !!at(nameIndex).cond });
   }
   function top() { return frames[frames.length - 1]; }
@@ -306,8 +344,10 @@ export function scanFile(text) {
     while (is(after, 'where')) { while (after < tokens.length && !is(after, '{') && !is(after, '=>') && !is(after, ';')) after += 1; }
     const constructor = !inBody && frame.name === token.value;
     const fn = { name: token.value, qualname: qual(token.value), syntaxKind: inBody ? 'localFunction' : constructor ? 'constructor' : 'method', line: token.line,
-      nameIndex: k, ownerKey: ownerKey(), isStatic: hasStatic(k), ...paramArity(j) };
+      nameIndex: k, ownerKey: ownerKey(), isStatic: hasModifier(k, 'static'), typeArity: is(k + 1, '<') ? arityAt(k + 1).arity : 0, ...paramArity(j) };
     if (is(after, '{')) return { fn, arrow: null };
+    // extern methods (DllImport) have no body but are call targets.
+    if (is(after, ';') && !inBody && hasModifier(k, 'extern')) return { fn: { ...fn, syntaxKind: 'externMethod' }, arrow: null, extern: after };
     if (is(after, '=>')) return { fn, arrow: after };
     return null;
   }
@@ -333,17 +373,17 @@ export function scanFile(text) {
     // The declared name in `Type Name;`, `Type Name = …`, `Type Name { get; }`
     // or a parameter `(Type Name)` is a member or variable name, not a type,
     // even when a type of the same name exists elsewhere.
-    if (name.segments.length === 1 && !absolute && declaredName(k, name.next)) { declaredNames.add(name.segments[0]); return name.next; }
+    if (name.segments.length === 1 && !absolute && declaredName(k, name.next)) { declaredNames.add(name.segments[0]); recordDeclaration(k, name.next); return name.next; }
     const arity = arityAt(name.next);
     const reference = { segments: name.segments, arity: arity.arity, line: at(k).line, absolute, conditional: !!at(k).cond, attribute: attributeName(k),
-      namespace: currentNamespace(), outer: enclosingTypes() };
+      namespace: currentNamespace(), outer: enclosingTypes(), _head: k };
     references.push(reference);
     if (invoked && name.segments.length > 1 && !declHead) recordCall(k, name.next - 1, name.segments, 'qualified', reference);
     return name.next;
   }
 
   if (frames.length) errors.push({ line: at(tokens.length - 1)?.line || 1, message: 'Unbalanced braces: a declaration was not closed.' });
-  return { namespaces: [...namespaces], types, usings, references, errors, functions: measure(tokens, functions), calls, declaredNames };
+  return { namespaces: [...namespaces], types, usings, references, errors, functions: measure(tokens, functions), calls, declaredNames, declarations };
 }
 
 // Cyclomatic complexity (1 + branch points) and block nesting per function,
@@ -376,6 +416,6 @@ function measure(tokens, functions) {
       deepestLine: Math.min(Math.max(deepestLine, fn.line), endLine),
       // Internal fields for call binding and source ranges; index.mjs strips them.
       _start: tokens[fn.nameIndex].start, _end: last.start + (last.type === 'punct' || last.type === 'id' ? last.value.length : 1),
-      _owner: fn.ownerKey ?? null, _static: !!fn.isStatic, _min: fn.minArity ?? 0, _max: fn.maxArity ?? 0 };
+      _owner: fn.ownerKey ?? null, _static: !!fn.isStatic, _min: fn.minArity ?? 0, _max: fn.maxArity ?? 0, _typeArity: fn.typeArity ?? 0 };
   });
 }

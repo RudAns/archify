@@ -151,18 +151,20 @@ function collectFiles(root, config) {
   (function walk(dir, chain) {
     const parent = { root, abs: dir, chain, rel: toPosix(path.relative(root, dir)) };
     validatePath(parent);
+    // The parent chain is checked before and after its listing; each listed
+    // path is stat-ed only when it is walked or captured. Checking the whole
+    // chain for every entry made large asset trees (game projects) take minutes.
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      validatePath(parent);
       if (ALWAYS_SKIP.has(entry.name)) continue;
       const abs = path.join(dir, entry.name);
       const rel = toPosix(path.relative(root, abs));
       if (!entry.isDirectory() && !entry.isFile()) continue;
+      if (entry.isDirectory() ? exclude(`${rel}/`) : !include(rel) || exclude(rel)) continue;
       const metadata = fs.lstatSync(abs, { bigint: true });
       if (metadata.isSymbolicLink() || entry.isDirectory() !== metadata.isDirectory() || entry.isFile() !== metadata.isFile()) changed(rel);
       const next = [...chain, { abs, metadata }];
-      if (entry.isDirectory()) { if (!exclude(`${rel}/`)) walk(abs, next); continue; }
-      if (!entry.isFile()) continue;
-      if (include(rel) && !exclude(rel)) out.push({ rel, root, abs, metadata, chain: next });
+      if (entry.isDirectory()) { walk(abs, next); continue; }
+      out.push({ rel, root, abs, metadata, chain: next });
     }
     validatePath(parent);
   })(root, [rootEntry]);
