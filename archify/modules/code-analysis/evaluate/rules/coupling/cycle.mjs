@@ -14,6 +14,9 @@ import { partitionEdges, shortestCycle } from './cycle-graph.mjs';
 //              language is Java (structural references);
 //   - warning: the component only closes through deferred, conditional or
 //              type-only edges, so it is coupling without a load-time cycle;
+//   - warning: also C#. Types of one assembly may reference each other
+//              freely and directory modules cut across assemblies (Unity
+//              Editor/ subfolders), so a directory cycle is not a build error;
 //   - info:    Rust. Modules of one crate compile together and mutual `use`
 //              is ordinary there, so the cycle is recorded without a verdict.
 export const code = 'coupling/cycle';
@@ -82,7 +85,7 @@ export function run({ graph, facts }) {
     const eagerSurvives = eagerKey.has(scc.join(' '));
     const lazyEdges = internal.filter(lazyOnly);
     const kind = java ? 'structural' : eagerSurvives ? 'eager' : 'mixed';
-    const level = rust ? 'info' : kind === 'mixed' ? 'warning' : severity;
+    const level = rust ? 'info' : csharp || kind === 'mixed' ? 'warning' : severity;
     const pathEdges = eagerSurvives ? internal.filter(isEager) : internal;
     const pathOut = new Map(scc.map((id) => [id, []]));
     for (const edge of pathEdges) pathOut.get(edge.from).push(edge.to);
@@ -91,7 +94,7 @@ export function run({ graph, facts }) {
     return {
       code, dimension, severity: level, confidence,
       message: java
-        ? `${scc.length} modules form a structural ${rust ? 'Rust' : csharp ? 'C#' : 'Java'} dependency cycle: ${path.map(id => labelOf.get(id)).join(' → ')} → ${labelOf.get(path[0])}. ${rust ? 'Source references do not establish runtime import order or partial initialization.' : 'Directory grouping does not establish file cycles or class initialization behavior.'}`
+        ? `${scc.length} modules form a structural ${rust ? 'Rust' : csharp ? 'C#' : 'Java'} dependency cycle: ${path.map(id => labelOf.get(id)).join(' → ')} → ${labelOf.get(path[0])}. ${rust ? 'Source references do not establish runtime import order or partial initialization.' : csharp ? 'C# compiles mutual references inside one assembly, and directory modules do not follow assembly boundaries, so this is a structure signal, not a build error.' : 'Directory grouping does not establish file cycles or class initialization behavior.'}`
         : eagerSurvives
         ? `${scc.length} modules depend on each other at package level: ${path.map((id) => labelOf.get(id)).join(' → ')} → ${labelOf.get(path[0])}. See coupling/import-cycle for whether any file actually cycles.`
         : `${scc.length} modules form a package-level dependency component containing deferred, conditional, or type-only edges: ${path.map((id) => labelOf.get(id)).join(' → ')} → ${labelOf.get(path[0])}. This grouping does not establish initialization behavior; it may also contain module-scope subcycles.`,

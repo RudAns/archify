@@ -13,6 +13,7 @@ export const KEYWORDS = new Set(('abstract as base bool break byte case catch ch
 const CONTEXTUAL = new Set(['var', 'dynamic', 'nameof', 'await', 'async', 'yield', 'when', 'where', 'get', 'set', 'init', 'add',
   'remove', 'value', 'global', 'partial', 'record', 'file', 'required', 'scoped', 'notnull', 'unmanaged', 'and', 'or', 'not', 'with',
   'from', 'select', 'let', 'join', 'on', 'equals', 'into', 'orderby', 'ascending', 'descending', 'group', 'by', 'args', 'nint', 'nuint']);
+const BUILTIN_TYPES = new Set(['bool', 'byte', 'char', 'decimal', 'double', 'float', 'int', 'long', 'object', 'sbyte', 'short', 'string', 'uint', 'ulong', 'ushort']);
 const TYPE_KEYWORDS = new Set(['class', 'struct', 'interface', 'enum', 'record']);
 const MODIFIERS = new Set(['public', 'private', 'protected', 'internal', 'static', 'abstract', 'sealed', 'partial', 'readonly',
   'unsafe', 'new', 'file', 'ref', 'required']);
@@ -179,6 +180,14 @@ export function scanFile(text) {
     const before = at(j - 1);
     return !before || (before.type === 'punct' && [';', '{', '}', ']', '(', ','].includes(before.value));
   }
+  function declaredName(k, next) {
+    const prev = at(k - 1), after = at(next);
+    if (!prev || !after) return false;
+    const typeBefore = prev.type === 'id' ? (!KEYWORDS.has(prev.value) || BUILTIN_TYPES.has(prev.value)) && !CONTEXTUAL.has(prev.value) || prev.value === 'var' || prev.value === 'dynamic'
+      : ['>', ']', '?', '*'].includes(prev.value);
+    if (!typeBefore) return false;
+    return after.type === 'punct' ? [';', '=', '{', ',', '=>', ')'].includes(after.value) : after.value === 'in';
+  }
   function top() { return frames[frames.length - 1]; }
   function inFunction() { return frames.some(frame => frame.kind === 'function'); }
   function owners() { return frames.filter(f => f.kind === 'type' || f.kind === 'property' || f.kind === 'function').map(f => f.name); }
@@ -253,6 +262,10 @@ export function scanFile(text) {
     // A name immediately followed by '(' after '.' chains is usually a method;
     // a single identifier followed by '(' is an invocation, not a type.
     if (name.segments.length === 1 && is(name.next, '(') && !is(k - 1, 'new')) return name.next;
+    // The declared name in `Type Name;`, `Type Name = …`, `Type Name { get; }`
+    // or a parameter `(Type Name)` is a member or variable name, not a type,
+    // even when a type of the same name exists elsewhere.
+    if (name.segments.length === 1 && !absolute && declaredName(k, name.next)) return name.next;
     const arity = arityAt(name.next);
     references.push({ segments: name.segments, arity: arity.arity, line: at(k).line, absolute, conditional: !!at(k).cond, attribute: attributeName(k),
       namespace: currentNamespace(), outer: enclosingTypes() });

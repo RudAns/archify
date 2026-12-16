@@ -233,12 +233,11 @@ test('csharp: field-test regressions (shadowing, outside files, GBK, verbatim qu
   assert.match(facts.files.find(f => f.path === 'Assets/Scripts/Legacy.cs').sourceText, /你好/);
   assert.deepEqual(edges(facts), [
     'Assets/Scripts/Legacy.cs -> Assets/Scripts/Helper.cs (Helper)',
-    'Assets/Scripts/Mover.cs -> Assets/Scripts/Editor/Inspector.cs (Inspector)',
     'Assets/Scripts/Mover.cs -> Assets/Scripts/Helper.cs (Helper)',
   ]);
-  assert.equal(facts.imports.find(i => i.specifier === 'Inspector').conditional, true);
-  assert.deepEqual(scope.crossAssemblyReferences.map(r => [r.specifier, r.fromAssembly, r.count, r.conditional]), [['Inspector', 'Assembly-CSharp', 1, 1]]);
-  assert.equal(scope.crossAssemblyConditionalCount, 1);
+  // Runtime code cannot compile against editor code, even under #if UNITY_EDITOR.
+  assert.ok(!facts.imports.some(i => i.specifier === 'Inspector' && i.resolved));
+  assert.deepEqual(scope.crossAssemblyReferences, []);
   assert.ok(scope.diagnostics.some(d => /Duplicate assembly name Dup/.test(d.message)));
 });
 
@@ -277,4 +276,38 @@ test('csharp: enum members and System.Diagnostics.Debug are not matched to an in
   // Kinds.cs declares a member, not a reference; Build.cs means System.Diagnostics.Debug.
   // Without an imported namespace the (conditional) shim is still the only candidate.
   assert.deepEqual(edges(capture(root)), ['Real.cs -> Shim.cs (Debug)']);
+});
+
+test('csharp: field-test regressions 2 (Samples~ copies, member names, impossible Unity references, cycle severity)', t => {
+  const asmdef = (name, refs = [], extra = {}) => JSON.stringify({ name, references: refs, ...extra });
+  const root = fixture(t, {
+    'ProjectSettings/ProjectVersion.txt': 'm_EditorVersion: 2021.3.0f1',
+    // A package sample shipped under Samples~ is ignored by Unity; its imported copy is analyzed.
+    'Packages/com.x.splines/Runtime/Splines.asmdef': asmdef('X.Splines'),
+    'Packages/com.x.splines/Runtime/Spline.cs': 'namespace X { public class Spline {} }',
+    'Packages/com.x.splines/Samples~/Demo/Demo.asmdef': asmdef('X.Splines.Demo', ['X.Splines']),
+    'Packages/com.x.splines/Samples~/Demo/Road.cs': 'namespace X.Demo { class Road { X.Spline s; } }',
+    'Assets/Samples/Demo/Demo.asmdef': asmdef('X.Splines.Demo', ['X.Splines']),
+    'Assets/Samples/Demo/Road.cs': 'namespace X.Demo { class Road { X.Spline s; } }',
+    // Global project types named like members elsewhere.
+    'Assets/Script/Asset.cs': 'public class Asset {}',
+    'Assets/Script/Error.cs': 'public class Error {}',
+    'Assets/Script/Game.cs': 'public class Game { Tool t; }',
+    'Assets/Script/Editor/Tool.cs': 'public class Tool { Game g; Menu m; }',
+    'Assets/Editor/Menu.cs': 'public class Menu { Game g; Tool t; }',
+    'Packages/com.y.build/Runtime/Build.asmdef': asmdef('Y.Build'),
+    'Packages/com.y.build/Runtime/Entry.cs': 'namespace Y { public class Entry { public int Asset; public string Error = ""; public Entry Self { get; } void M(Entry Asset) {} } }',
+    // An asmdef cannot see Assembly-CSharp, nor runtime code editor code.
+    'Packages/com.y.build/Runtime/Uses.cs': 'namespace Y { class Uses { Game g; Menu m; } }',
+  });
+  const facts = capture(root);
+  assert.ok(!facts.files.some(f => f.path.includes('Samples~')));
+  const all = edges(facts);
+  assert.ok(all.includes('Assets/Samples/Demo/Road.cs -> Packages/com.x.splines/Runtime/Spline.cs (X.Spline)'), all.join('\n'));
+  assert.ok(!all.some(e => e.startsWith('Packages/com.y.build/')), all.join('\n'));
+  assert.ok(!facts.languageScope.diagnostics.some(d => /Duplicate/.test(d.message)));
+  // The Script <-> Script/Editor folder cycle lives inside one assembly; C# compiles it.
+  const findings = evaluateGraph(buildGraph(facts, loadConfig()), loadConfig(), facts);
+  const cycles = findings.diagnostics.filter(f => f.code === 'coupling/cycle');
+  assert.ok(cycles.length >= 1 && cycles.every(f => f.severity === 'warning'), JSON.stringify(cycles.map(c => [c.severity, c.message])));
 });

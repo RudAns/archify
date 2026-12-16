@@ -30,7 +30,7 @@ export function projectScope(metadata, sources) {
   return finish('loose', [{ name: '(default)', file: null, references: [] }], new Map(sources.map(file => [file, '(default)'])), [], false);
 }
 
-function finish(layout, assemblies, assignment, diagnostics, transitive) {
+function finish(layout, assemblies, assignment, diagnostics, transitive, reachable = () => true) {
   const byName = new Map(assemblies.map(a => [a.name, a]));
   const visible = new Map();
   for (const assembly of assemblies) {
@@ -50,6 +50,9 @@ function finish(layout, assemblies, assignment, diagnostics, transitive) {
     layout,
     assemblyOf: file => assignment.get(file) ?? null,
     canSee: (fromAssembly, toAssembly) => fromAssembly === toAssembly || !!visible.get(fromAssembly)?.has(toAssembly),
+    // Whether a reference the project files do not declare could still exist
+    // (an incomplete reference list). Some never can: see unityScope.
+    canReach: (fromAssembly, toAssembly) => fromAssembly === toAssembly || !!visible.get(fromAssembly)?.has(toAssembly) || reachable(fromAssembly, toAssembly),
     summary: {
       layout,
       assemblies: assemblies.filter(a => counts.has(a.name) || a.file).map(a => ({ name: a.name, file: a.file, references: [...a.references].sort(), files: counts.get(a.name) || 0 }))
@@ -117,7 +120,13 @@ function unityScope(metadata, files, sources) {
     const editor = parts.slice(1, -1).includes('Editor');
     assignment.set(file, `Assembly-CSharp${editor ? '-Editor' : ''}${firstpass ? '-firstpass' : ''}`);
   }
-  return finish('unity', assemblies, assignment, diagnostics, false);
+  // Unity never compiles these references, whatever the asmdef files say:
+  // an .asmdef assembly cannot reference the predefined Assembly-CSharp*
+  // assemblies, and runtime code cannot reference editor-only code.
+  const predefinedNames = new Set(predefined.map(a => a.name));
+  const editor = new Set([...[...asmdefs.values()].filter(a => a.editorOnly).map(a => a.name), 'Assembly-CSharp-Editor', 'Assembly-CSharp-Editor-firstpass']);
+  const reachable = (from, to) => !(predefinedNames.has(to) && to !== '(package without asmdef)') && !(editor.has(to) && !editor.has(from));
+  return finish('unity', assemblies, assignment, diagnostics, false, reachable);
 }
 
 function dotnetScope(metadata, projects, sources) {

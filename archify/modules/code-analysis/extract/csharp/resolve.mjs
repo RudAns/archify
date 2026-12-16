@@ -44,7 +44,8 @@ export function resolveReferences(units, scope) {
       // A declaration inside an #if block (often a legacy-version shim) must not
       // hide a well-known type of an imported external namespace.
       if (decls && wellKnown) { decls = decls.filter(d => !d.conditional); if (!decls.length) decls = null; }
-      if (!decls || !visibleOnly) return decls;
+      if (decls && !visibleOnly) { decls = decls.filter(d => scope.canReach(unit.assembly, d.assembly)); return decls.length ? decls : null; }
+      if (!decls) return decls;
       const visible = decls.filter(d => scope.canSee(unit.assembly, d.assembly));
       return visible.length ? visible : null;
     };

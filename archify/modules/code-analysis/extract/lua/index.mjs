@@ -13,7 +13,8 @@ export const id = 'lua';
 export const REVISION = 1;
 export const PARSER = 'archify-lua-scanner@1';
 const DEFAULT_EXTENSIONS = ['.lua', '.lua.txt', '.lua.bytes'];
-const EXCLUDES = ['Library/**', 'Temp/**', 'Logs/**', '**/bin/**', '**/obj/**'];
+// Unity ignores hidden folders, folders ending in ~ (package Samples~) and cvs folders.
+const EXCLUDES = ['Library/**', 'Temp/**', 'Logs/**', '**/bin/**', '**/obj/**', '**/.*/**', '**/*~/**', '**/cvs/**'];
 const extensionsOf = config => config.lua?.extensions || DEFAULT_EXTENSIONS;
 export const isLuaSource = (file, extensions = DEFAULT_EXTENSIONS) => extensions.some(ext => file.endsWith(ext));
 export const luaInclude = (include, extensions = DEFAULT_EXTENSIONS) => [...(include || ['**/*']), ...extensions.map(ext => `**/*${ext}`).filter(g => !(include || []).includes(g))];

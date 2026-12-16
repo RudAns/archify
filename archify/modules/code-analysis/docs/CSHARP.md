@@ -71,12 +71,16 @@ not reference, the edge is still recorded and the reference is listed in
 most frequent first (up to 200 rows; totals in `crossAssemblyReferenceCount`).
 This is skipped for well-known types of an imported external namespace (for
 example `Mathf` with `using UnityEngine;`). References inside `#if` blocks are
-counted in each row's `conditional` and in `crossAssemblyConditionalCount`;
-editor-only code under `#if UNITY_EDITOR` usually explains runtime-to-editor
-rows. Their import records carry `conditional: true`.
+counted in each row's `conditional` and in `crossAssemblyConditionalCount`.
+Their import records carry `conditional: true`. In a Unity project a fallback
+never targets a reference Unity cannot compile: an `.asmdef` assembly never
+binds into the predefined `Assembly-CSharp*` assemblies, and runtime code never
+binds into editor-only code (not even under `#if UNITY_EDITOR`).
 
 `bin/`, `obj/`, `.vs/` and Unity's `Library/`, `Temp/`, `Logs/` and
-`UserSettings/` are never analyzed. `*.g.cs`, `*.g.i.cs`, `*.Designer.cs`,
+`UserSettings/` are never analyzed, nor folders Unity ignores: hidden folders
+(`.name`), folders ending in `~` (package `Samples~`, `Documentation~`) and
+`cvs` folders. An imported sample copy under `Assets/Samples/` is analyzed. `*.g.cs`, `*.g.i.cs`, `*.Designer.cs`,
 `*.generated.cs` and `*.AssemblyInfo.cs` files are classified as generated and
 left out of the module graph by the default role policy.
 
@@ -92,12 +96,17 @@ interop wrappers, so that they do not dominate the graph.
 ## Limitations
 
 - No semantic binding: no overload resolution, inheritance member lookup, type
-  inference or extension-method binding. A member or local named like an
-  analyzed type can still produce an edge.
+  inference or extension-method binding. The declared name in
+  `Type Name;`, `Type Name { … }` and parameters is not a reference, but a
+  member used in an expression (`x = Asset;`) that is named like an analyzed
+  type can still produce an edge.
 - Interpolation holes are skipped. Reflection, string-based calls
   (`SendMessage`, `Invoke`) and references from data files (Unity scenes and
   prefabs, XAML) are not visible.
 - `#elif`/`#else` branches are not scanned.
+- Module cycles (`coupling/cycle`) are warnings: directory modules cut across
+  assemblies (Unity `Editor/` subfolders join `Assembly-CSharp-Editor`), and
+  types of one assembly may reference each other freely.
 - Calls are not collected yet (`calls` is empty and no call model is
   recorded).
 

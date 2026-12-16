@@ -23,7 +23,9 @@ export const countSources = (root, config, files = listFiles(root, config)) => f
 export const fallbackCount = (root, config) => listFiles(root, { ...config, include: csharpInclude(config.include), exclude: [...(config.exclude || []), ...CSHARP_EXCLUDES] }).filter(isCSharpSource).length;
 
 // Build output and Unity caches are never analyzed C# sources.
-export const CSHARP_EXCLUDES = ['**/bin/**', '**/obj/**', 'Library/**', 'Temp/**', 'Logs/**', 'UserSettings/**', '**/.vs/**'];
+export const CSHARP_EXCLUDES = ['**/bin/**', '**/obj/**', 'Library/**', 'Temp/**', 'Logs/**', 'UserSettings/**', '**/.vs/**',
+  // Unity ignores hidden folders, folders ending in ~ (package Samples~, Documentation~) and cvs folders.
+  '**/.*/**', '**/*~/**', '**/cvs/**'];
 const GENERATED = ['**/*.g.cs', '**/*.g.i.cs', '**/*.Designer.cs', '**/*.designer.cs', '**/*.generated.cs', '**/*.AssemblyInfo.cs'];
 
 export function extract(root, config) {
