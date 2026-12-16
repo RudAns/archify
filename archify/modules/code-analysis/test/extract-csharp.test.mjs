@@ -265,3 +265,12 @@ test('csharp: files inside a well-known namespace keep its types protected from 
   });
   assert.deepEqual(edges(capture(root)), []);
 });
+
+test('csharp: enum members and System.Diagnostics.Debug are not matched to an in-tree Debug type', t => {
+  const root = fixture(t, {
+    'Shim.cs': 'public static class Debug { }\n',
+    'Kinds.cs': 'enum LogKind { Info, Debug = 2, Error }\n',
+    'Build.cs': 'using System.Diagnostics;\nnamespace Tools { class Build { void M() { Debug.Assert(true); } } }\n',
+  });
+  assert.deepEqual(edges(capture(root)), []);
+});

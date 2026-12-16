@@ -23,4 +23,5 @@ export const KNOWN_EXTERNAL = new Map([
   ['System.Collections.Generic', list('Comparer Dictionary EqualityComparer HashSet ICollection IComparer IDictionary IEnumerable IEnumerator IEqualityComparer IList IReadOnlyList KeyValuePair LinkedList List Queue SortedDictionary SortedList Stack')],
   ['System.IO', list('BinaryReader BinaryWriter Directory DirectoryInfo File FileInfo FileMode FileStream MemoryStream Path Stream StreamReader StreamWriter')],
   ['System.Text', list('Encoding StringBuilder')],
+  ['System.Diagnostics', list('Conditional ConditionalAttribute Debug Debugger Process ProcessStartInfo Stopwatch StackFrame StackTrace Trace')],
 ]);

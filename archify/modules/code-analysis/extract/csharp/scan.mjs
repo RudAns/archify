@@ -128,7 +128,7 @@ export function scanFile(text) {
       let m = k - 1, partial = false;
       while (m >= 0 && at(m).type === 'id' && MODIFIERS.has(at(m).value)) { if (at(m).value === 'partial') partial = true; m -= 1; }
       declare(nameToken.value, arity.arity, partial, nameToken.line, at(j).value === 'record' ? 'record' : at(j).value, !!nameToken.cond);
-      pending = { kind: 'type', name: nameToken.value };
+      pending = { kind: 'type', name: nameToken.value, enum: at(j).value === 'enum' };
       k = arity.next - 1;
       continue;
     }
@@ -151,6 +151,8 @@ export function scanFile(text) {
       if (token.value === 'global' && is(k + 1, '::')) { addReference(k + 2, true); k += 2; }
       continue;
     }
+    // Enum member declarations are names, not type references.
+    if (top()?.enum && prev && (prev.value === '{' || prev.value === ',')) continue;
     k = addReference(k) - 1;
   }
 
