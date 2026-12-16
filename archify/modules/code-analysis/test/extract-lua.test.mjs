@@ -238,3 +238,16 @@ test('lua: class() inheritance, global functions and tables, factories, builtins
     [16, 'ShopView.lua:fill@15'], [17, 'BaseView.lua:Close@3'],
   ]);
 });
+
+test('lua: test stubs and code outside lua.roots do not capture global calls; project math extensions bind', t => {
+  const root = fixture(t, {
+    'Binary/Src/Fw.lua': 'ed = {}\nfunction ed.warn(m) end\nfunction math.clamp(v, a, b) end\n',
+    'Binary/Src/Use.lua': 'ed.warn("x")\nmath.clamp(1, 0, 2)\nmath.floor(1)\n_T("k")\n',
+    'docs/tests/stub_test.lua': 'ed = {}\nfunction ed.warn() end\nfunction _T() end\n',
+    'docs/notes/mock.lua': 'function _T() end\n',
+    'Binary/Src/Lang.lua': 'function _T(key) end\n',
+  });
+  const facts = capture(root, { lua: { roots: ['Binary', 'Binary/Src'] } });
+  const rows = facts.calls.filter(c => c.file === 'Binary/Src/Use.lua').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : `${c.target.file}:${c.target.name}`]);
+  assert.deepEqual(rows, [[1, 'Binary/Src/Fw.lua:warn'], [2, 'Binary/Src/Fw.lua:clamp'], [3, 'lua-builtin'], [4, 'Binary/Src/Lang.lua:_T']]);
+});

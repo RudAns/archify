@@ -49,6 +49,13 @@ matches:
 - `Factory(X):f()` where `Factory` is listed in `lua.factories` and `X` names a
   class: `f` of that class (service-locator style `GetProxy(X):f()`).
 
+Global functions, global tables and classes known by their global name are
+indexed from product sources only (files whose role is `source`, so test and
+generated files that stub globals are ignored); when a name is defined both
+inside and outside `lua.roots`, the definitions inside win. A project's own
+extensions of standard tables (`function math.clamp(...)`) bind like other
+globals.
+
 Classes are tables created by a function listed in `lua.classFunctions`
 (default `class`) as `local X = class("Name", Base)`; `Base` may be a required
 module, a table of the same file or a class known by its global name. Calls of

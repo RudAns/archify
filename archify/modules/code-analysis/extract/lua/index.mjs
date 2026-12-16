@@ -117,7 +117,8 @@ export function extract(root, config) {
       imports.push({ ...base, resolved: false });
     }
   }
-  const bound = bindLuaCalls(units, { loaders, factories: options.factories || [] });
+  const roleOf = new Map(files.map(file => [file.path, file.role]));
+  const bound = bindLuaCalls(units, { loaders, factories: options.factories || [], roots, roleOf });
   return {
     schema_version: 1,
     callModel: LUA_CALL_MODEL,
@@ -151,7 +152,13 @@ const BUILTIN_FUNCTIONS = new Set(['assert', 'collectgarbage', 'dofile', 'error'
 const BUILTIN_TABLES = new Set(['string', 'table', 'math', 'os', 'io', 'coroutine', 'debug', 'utf8', 'bit', 'bit32', 'jit', 'package']);
 
 // Lexical call binding; see the limitation text above and docs/LUA.md.
-function bindLuaCalls(units, { loaders, factories }) {
+function bindLuaCalls(units, { loaders, factories, roots, roleOf }) {
+  // Global definitions come from product sources only: tests, docs and
+  // generated files often stub globals (ed.warn = function() end). Inside
+  // lua.roots wins over outside when both define a name.
+  const product = file => roleOf.get(file) === 'source';
+  const inRoots = file => roots.some(root => !root || file.startsWith(`${root}/`));
+  const preferred = list => { const rooted = list.filter(item => inRoots(item.file)); return rooted.length ? rooted : list; };
   const functions = [], byFile = new Map();
   for (const unit of units) {
     const position = lineIndex(unit.text);
@@ -174,7 +181,7 @@ function bindLuaCalls(units, { loaders, factories }) {
   // a file-level local (function ed.log(), function _T()).
   const globals = new Map();
   for (const { list, unit } of byFile.values()) for (const fn of list) {
-    if (fn.syntaxKind !== 'function' || fn.qualname.includes('/') || unit.fileLocals.has(fn.qualname.split(/[.:]/)[0])) continue;
+    if (fn.syntaxKind !== 'function' || fn.qualname.includes('/') || unit.fileLocals.has(fn.qualname.split(/[.:]/)[0]) || !product(unit.file)) continue;
     const key = fn.qualname.replace(':', '.');
     globals.set(key, [...(globals.get(key) || []), fn]);
   }
@@ -184,6 +191,7 @@ function bindLuaCalls(units, { loaders, factories }) {
   for (const unit of units) for (const decl of unit.classes) {
     const cls = { file: unit.file, table: decl.lhs, base: decl.base, unit };
     classes.set(classKey(unit.file, decl.lhs), cls);
+    if (!product(unit.file)) continue;
     for (const name of new Set([decl.name, decl.local ? null : decl.lhs].filter(Boolean))) classesByName.set(name, [...(classesByName.get(name) || []), cls]);
   }
   const tableOf = (file, table) => classes.get(classKey(file, table)) || { file, table, base: null, unit: byFile.get(file)?.unit };
@@ -195,8 +203,8 @@ function bindLuaCalls(units, { loaders, factories }) {
     if (target) return moduleTable(target);
     if (target === null) return null;
     if (!chain.includes('.') && (unit.fileLocals.has(chain) || classes.has(classKey(unit.file, chain)) || byFile.get(unit.file)?.list.some(fn => fn.qualname.startsWith(`${chain}.`) || fn.qualname.startsWith(`${chain}:`)))) return tableOf(unit.file, chain);
-    const known = classesByName.get(chain);
-    return known?.length === 1 ? known[0] : null;
+    const known = preferred(classesByName.get(chain) || []);
+    return known.length === 1 ? known[0] : null;
   };
   const baseOf = cls => cls.base && cls.unit ? tableNamed(cls.unit, cls.base) : null;
   // Methods along the class chain, most derived first.
@@ -228,17 +236,21 @@ function bindLuaCalls(units, { loaders, factories }) {
             if (hit.length) { const before = hit.filter(fn => fn.line <= base.line); candidates = before.length ? [before.reduce((a, b) => (b.line > a.line ? b : a))] : hit; break; }
           }
           candidates ??= named(unit.file, [last]);
-          if (!candidates.length) candidates = globals.get(last) || [];
+          if (!candidates.length) candidates = preferred(globals.get(last) || []);
         }
       } else if (call.receiver === 'qualified') {
         if (table === 'self') {
           const method = call.functions.find(q => !q.includes('/') && /[.:]/.test(q));
           candidates = method ? methodOf(tableOf(unit.file, method.replace(/[.:][^.:]+$/, '')), last) : null;
-        } else if (BUILTIN_TABLES.has(segments[0]) && segments.length === 2 && !unit.fileLocals.has(segments[0])) reason = 'lua-builtin';
+        } else if (BUILTIN_TABLES.has(segments[0]) && segments.length === 2 && !unit.fileLocals.has(segments[0])) {
+          // Projects extend math/string/table (math.clamp): their definitions win.
+          candidates = preferred(globals.get(`${table}.${last}`) || []);
+          if (!candidates.length) { candidates = null; reason = 'lua-builtin'; }
+        }
         else {
           const cls = tableNamed(unit, table);
           candidates = cls ? methodOf(cls, last) : [];
-          if (!candidates.length) candidates = globals.get(`${table}.${last}`) || [];
+          if (!candidates.length) candidates = preferred(globals.get(`${table}.${last}`) || []);
         }
       } else if (call.factory && factorySet.has(call.factory.callee.replace(':', '.')) && segments.length === 1) {
         const cls = tableNamed(unit, call.factory.arg);
