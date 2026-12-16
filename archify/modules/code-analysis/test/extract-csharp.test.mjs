@@ -257,3 +257,11 @@ test('csharp: #if shims and XAttribute matching do not capture well-known or pla
     'Assets/Scripts/Use.cs -> Assets/Scripts/Attrs.cs (TagAttribute)',
   ]);
 });
+
+test('csharp: files inside a well-known namespace keep its types protected from #if shims', t => {
+  const root = fixture(t, {
+    'Assets/Editor/Legacy.cs': '#if UNITY_4_7\npublic static class Debug { }\n#endif\n',
+    'Assets/Editor/Render.cs': 'namespace UnityEngine.Rendering { class Render { void M() { Debug.Log(1); } } }\n',
+  });
+  assert.deepEqual(edges(capture(root)), []);
+});

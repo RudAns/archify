@@ -72,8 +72,12 @@ export function resolveReferences(units, scope) {
     };
     // Well-known names of imported external namespaces, unless the tree itself
     // declares that exact type (a project may add types to namespace UnityEngine).
-    const externalNames = new Set(usings.filter(u => u.kind === 'namespace')
-      .flatMap(u => [...(KNOWN_EXTERNAL.get(u.target) || [])].filter(name => !types.has(`${u.target}.${name}`))));
+    // A file inside such a namespace (namespace UnityEngine.Rendering { ... })
+    // sees its types without a using directive, so enclosing namespaces count too.
+    const enclosing = [...new Set(unit.references.map(ref => ref.namespace).filter(Boolean))]
+      .flatMap(ns => ns.split('.').map((_, i, parts) => parts.slice(0, i + 1).join('.')));
+    const externalNames = new Set([...usings.filter(u => u.kind === 'namespace').map(u => u.target), ...enclosing]
+      .flatMap(target => [...(KNOWN_EXTERNAL.get(target) || [])].filter(name => !types.has(`${target}.${name}`))));
     const resolveScoped = ref => {
       attributePosition = !!ref.attribute;
       wellKnown = !ref.absolute && externalNames.has(ref.segments[0]);
