@@ -4,10 +4,13 @@
 import { lex } from './lex.mjs';
 
 const BRANCH = new Set(['if', 'elseif', 'while', 'for', 'repeat', 'and', 'or']);
+const KEYWORDS = new Set(['and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function', 'goto', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while']);
 
 export function scanFile(text, loaders = ['require']) {
   const { tokens, errors } = lex(text);
   const loads = [];
+  const calls = [];
+  let moduleName = null;
   const functions = [];
   const blocks = []; // { kind, fn }
   const loaderSet = new Set(loaders);
@@ -26,13 +29,36 @@ export function scanFile(text, loaders = ['require']) {
         const literal = at(k + 1)?.type === 'string' ? at(k + 1) : isP(k + 1, '(') && at(k + 2)?.type === 'string' && (isP(k + 3, ')') || isP(k + 3, ',')) ? at(k + 2) : null;
         // A name that is only a prefix ("Binary/" .. x) is computed, not a module.
         const complete = literal && /[^./\\\s]$/.test(literal.value);
+        // local X = require "m"  /  X = require("m"): X names the module's table.
+        const binding = isP(k - 1, '=') && at(k - 2)?.type === 'id' && !isP(k - 3, '.') && !isP(k - 3, ':') ? at(k - 2).value : null;
         if (complete) loads.push({ kind: 'require', loader: t.value, specifier: literal.value, line: t.line, conditional: depth > 0 && blocks.some(b => b.kind !== 'function' && b.kind !== 'do'),
-          lazy: stack.length > 0 });
+          lazy: stack.length > 0, binding });
         else if (isP(k + 1, '(') || at(k + 1)?.type === 'string') loads.push({ kind: 'dynamic', loader: t.value, specifier: null, line: t.line, lazy: stack.length > 0 });
       }
       if (t.value === 'dofile' || t.value === 'loadfile') {
         const literal = isP(k + 1, '(') && at(k + 2)?.type === 'string' ? at(k + 2) : at(k + 1)?.type === 'string' ? at(k + 1) : null;
         if (literal) loads.push({ kind: 'file', loader: t.value, specifier: literal.value, line: t.line, lazy: stack.length > 0 });
+      }
+      // return M  at file level names the module's table.
+      if (t.value === 'return' && blocks.length === 0 && at(k + 1)?.type === 'id' && !KEYWORDS.has(at(k + 1).value) && (!at(k + 2) || isP(k + 2, ';'))) moduleName = at(k + 1).value;
+      // Calls: name(…), name"s", name{…} at the end of a name chain a.b.c / a.b:c.
+      if (!KEYWORDS.has(t.value) && !isK(k - 1, 'function') && (isP(k + 1, '(') || at(k + 1)?.type === 'string' || isP(k + 1, '{'))) {
+        let head = k;
+        while ((isP(head - 1, '.') || isP(head - 1, ':')) && at(head - 2)?.type === 'id' && !KEYWORDS.has(at(head - 2).value)) head -= 2;
+        const afterExpression = isP(head - 1, '.') || isP(head - 1, ':');
+        const declaration = isK(head - 1, 'function');
+        if (!declaration) {
+          const segments = []; const separators = [];
+          for (let j = head; j <= k; j += 2) { segments.push(at(j).value); if (j < k) separators.push(at(j + 1).value); }
+          let endIndex = k + 1;
+          if (isP(k + 1, '(') || isP(k + 1, '{')) {
+            const open = at(k + 1).value, close = open === '(' ? ')' : '}';
+            let d = 0;
+            for (let j = k + 1; j < tokens.length; j++) { if (isP(j, open)) d += 1; else if (isP(j, close)) { d -= 1; if (d === 0) { endIndex = j; break; } } }
+          }
+          calls.push({ segments, method: separators.at(-1) === ':', receiver: afterExpression ? 'expression' : segments.length === 1 ? 'bare' : 'qualified',
+            start: at(head).start, end: at(endIndex).end, line: at(head).line, functions: stack.map(open => open.fn.qualname).reverse() });
+        }
       }
       if (t.value === 'function') {
         // name: function a.b:c(  |  local function f(  |  x = function(
@@ -49,7 +75,7 @@ export function scanFile(text, loaders = ['require']) {
         } else if (isP(k - 1, '=') && isP(k - 2, ']')) name = null;
         const outer = stack.length ? [stack[stack.length - 1].fn.qualname] : [];
         const shortName = name ? name.split(/[.:]/).pop() : '(anonymous)';
-        const fn = { name: shortName, qualname: [...outer, name || `(anonymous@${t.line})`].join('/'), syntaxKind: name ? (isK(k - 1, 'local') ? 'localFunction' : 'function') : 'anonymous',
+        const fn = { _start: t.start, name: shortName, qualname: [...outer, name || `(anonymous@${t.line})`].join('/'), syntaxKind: name ? (isK(k - 1, 'local') ? 'localFunction' : 'function') : 'anonymous',
           line: t.line, complexity: 1, nesting: 0, deepestLine: t.line, named: !!name };
         functions.push(fn);
         stack.push({ fn, depth });
@@ -79,6 +105,7 @@ export function scanFile(text, loaders = ['require']) {
         if (block.kind === 'function') {
           const open = stack.pop();
           open.fn.endLine = t.line;
+          open.fn._end = t.end;
           depth = open.depth;
         } else depth -= 1;
         continue;
@@ -86,7 +113,7 @@ export function scanFile(text, loaders = ['require']) {
     }
   }
   if (blocks.length) errors.push({ line: at(tokens.length - 1)?.line || 1, message: `${blocks.length} block(s) not closed with 'end'.` });
-  return { loads, functions: functions.filter(fn => fn.endLine).map(({ named, ...fn }) => ({ ...fn, deepestLine: Math.min(Math.max(fn.deepestLine, fn.line), fn.endLine) })), errors };
+  return { loads, calls, moduleName, functions: functions.filter(fn => fn.endLine).map(({ named, ...fn }) => ({ ...fn, deepestLine: Math.min(Math.max(fn.deepestLine, fn.line), fn.endLine) })), errors };
 
   function count() { const open = current(); if (open) open.fn.complexity += 1; }
   function bump(lineNo) { const open = current(); if (open && depth > open.fn.nesting) { open.fn.nesting = depth; open.fn.deepestLine = lineNo; } }

@@ -48,10 +48,11 @@ const CALL_MODELS = {
   c: { prefix: 'cpp-source-direct', latest: 1 },
   cpp: { prefix: 'cpp-source-direct', latest: 1 },
   csharp: { prefix: 'csharp-source-lexical', latest: 1 },
+  lua: { prefix: 'lua-source-lexical', latest: 1 },
 };
 
 function callModelVersions(data) {
-  const versions = { py: 0, java: 0, go: 0, rust: 0, c: 0, cpp: 0, csharp: 0 };
+  const versions = { py: 0, java: 0, go: 0, rust: 0, c: 0, cpp: 0, csharp: 0, lua: 0 };
   const language = data.repository.language;
   if (!Object.hasOwn(CALL_MODELS, language)) return versions;
   const { prefix, latest } = CALL_MODELS[language];
@@ -80,6 +81,7 @@ const RESOLUTION_MODELS = new Map([
   ['go-direct-function', ['go', 1, 'requires the Go source-direct model']],
   ['cpp-direct-source', ['cpp', 1, 'requires the C/C++ source-direct model']],
   ['csharp-source-method', ['csharp', 1, 'requires the C# source-lexical model']],
+  ['lua-source-function', ['lua', 1, 'requires the Lua source-lexical model']],
 ]);
 
 function rawFactsErrors(data, report) {
@@ -414,7 +416,7 @@ function callTargetErrors(call, at, context) {
   if (traitCandidate) return;
   const abstractMethod = model.java >= 6 && call.resolution === 'java-compiler-source-method'
     && methodDeclarationPoints.has(pointKey(targetFile, call.target));
-  if ((model.py || model.java || model.go || model.rust || model.c || model.cpp || model.csharp) && !functionPoints.has(pointKey(targetFile, call.target)) && !abstractMethod) add(`${at}/target`, 'must match a captured definition start');
+  if ((model.py || model.java || model.go || model.rust || model.c || model.cpp || model.csharp || model.lua) && !functionPoints.has(pointKey(targetFile, call.target)) && !abstractMethod) add(`${at}/target`, 'must match a captured definition start');
   if (!functionStarts.has(JSON.stringify([targetFile, call.target.name, call.target.line])) && !abstractMethod) add(`${at}/target`, 'target must reference a recorded function in its target file');
 }
 

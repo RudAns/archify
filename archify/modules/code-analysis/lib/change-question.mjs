@@ -155,7 +155,8 @@ function inspectSide(capture, side) {
     || (facts.repository.language === 'go' && /^go-parser@/.test(facts.repository.adapter) && ['go-source-direct-v1', 'go-source-direct-v2', 'go-source-direct-v3', 'go-source-direct-v4'].includes(facts.callModel))
     || (facts.repository.language === 'rust' && /^rust-syn@/.test(facts.repository.adapter) && ['rust-source-direct-v1', 'rust-source-direct-v2', 'rust-source-direct-v3', 'rust-source-direct-v4', 'rust-source-direct-v5', 'rust-source-direct-v6', 'rust-source-direct-v7', 'rust-source-direct-v8', 'rust-source-direct-v9', 'rust-source-direct-v10', 'rust-source-direct-v11', 'rust-source-direct-v12', 'rust-source-direct-v13', 'rust-source-direct-v14', 'rust-source-direct-v15'].includes(facts.callModel))
     || (['c', 'cpp'].includes(facts.repository.language) && /^libclang@/.test(facts.repository.adapter) && facts.callModel === 'cpp-source-direct-v1')
-    || (facts.repository.language === 'csharp' && /^archify-csharp-scanner@/.test(facts.repository.adapter) && facts.callModel === 'csharp-source-lexical-v1');
+    || (facts.repository.language === 'csharp' && /^archify-csharp-scanner@/.test(facts.repository.adapter) && facts.callModel === 'csharp-source-lexical-v1')
+    || (facts.repository.language === 'lua' && /^archify-lua-scanner@/.test(facts.repository.adapter) && facts.callModel === 'lua-source-lexical-v1');
   return { side, root, facts, files, references, calls, callCoverage, importsByTarget, unresolvedImports, summary, resolutionFresh, settings,
     interfaceReferences, externalInterfaceReferences, interfaceEdges, interfaceMethods, externalInterfaceMethods, interfaceEvidence: evidence, hasInterfaceEvidence };
 }

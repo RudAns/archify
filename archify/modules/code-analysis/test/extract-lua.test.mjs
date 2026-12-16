@@ -161,3 +161,43 @@ test('lua: computed loads are recorded, and loads inside functions do not form e
   const findings = evaluateGraph(buildGraph(facts, loadConfig()), loadConfig(), facts);
   assert.ok(!findings.diagnostics.some(f => f.code === 'coupling/import-cycle' && f.severity === 'error'), JSON.stringify(findings.diagnostics.filter(f => /cycle/.test(f.code))));
 });
+
+test('lua: calls bind same-file, table, self and required-module functions', async t => {
+  const root = fixture(t, {
+    'src/util.lua': '﻿local U = {}\r\nfunction U.go(x) return x end\r\nfunction U:obj() end\r\nreturn U\r\n',
+    'src/main.lua': [
+      'local U = require "util"',
+      'local M = {}',
+      'local function helper() end',
+      'function M.new()',
+      '  helper()',
+      '  U.go(1)',
+      '  U:obj()',
+      '  local function inner() end',
+      '  inner()',
+      '  M.other()',
+      '  print "x"',
+      '  get().x()',
+      'end',
+      'function M.other() end',
+      'function M:run()',
+      '  self:step()',
+      '  self.missing()',
+      'end',
+      'function M:step() end',
+      'return M',
+    ].join('\n'),
+  });
+  const facts = capture(root);
+  assert.equal(facts.callModel, 'lua-source-lexical-v1');
+  const rows = facts.calls.filter(c => c.file === 'src/main.lua').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : `${c.target.file}:${c.target.name}`]);
+  assert.deepEqual(rows, [
+    [1, 'no-local-function-binding'], [5, 'src/main.lua:helper'], [6, 'src/util.lua:go'], [7, 'src/util.lua:obj'], [9, 'src/main.lua:inner'],
+    [10, 'src/main.lua:other'], [11, 'no-local-function-binding'], [12, 'no-local-function-binding'], [12, 'unsupported-callee'],
+    [16, 'src/main.lua:step'], [17, 'no-local-function-binding'],
+  ]);
+  const { buildQuestion } = await import('../lib/explain.mjs');
+  const calls = buildQuestion({ root, entry: 'src/main.lua', facts, question: 'What does new call?', symbol: 'M.new' }).calls;
+  assert.equal(calls.coverage, 'available', calls.reason);
+  assert.equal(calls.records.find(r => r.fact.target?.name === 'go').targetNavigation.status, 'valid');
+});

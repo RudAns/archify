@@ -8,9 +8,11 @@ import { matcher } from '../shared/glob.mjs';
 import { describeRepository } from '../shared/git.mjs';
 import { fail } from '../shared/diagnostics.mjs';
 import { scanFile } from './scan.mjs';
+import { lineIndex } from '../shared/positions.mjs';
+import { createHash } from 'node:crypto';
 
 export const id = 'lua';
-export const REVISION = 1;
+export const REVISION = 2;
 export const PARSER = 'archify-lua-scanner@1';
 const DEFAULT_EXTENSIONS = ['.lua', '.lua.txt', '.lua.bytes'];
 // Unity ignores hidden folders, folders ending in ~ (package Samples~) and cvs folders.
@@ -43,7 +45,7 @@ export function extract(root, config) {
   const files = [], units = [], parse_errors = [], legacyEncoding = [];
   for (const [file, bytes] of captured) {
     let sourceText;
-    try { sourceText = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    try { sourceText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
     catch {
       try { sourceText = new TextDecoder('gb18030', { fatal: true }).decode(bytes); legacyEncoding.push(file); }
       catch { sourceText = bytes.toString('utf8'); parse_errors.push({ path: file, message: 'Lua source is neither UTF-8 nor GB18030; this file could not be decoded.' }); }
@@ -53,9 +55,9 @@ export function extract(root, config) {
     if (parse_errors.at(-1)?.path === file) continue;
     // Precompiled chunks (luac / LuaJIT bytecode) are not source.
     if (/^\x1bLua|^\x1bLJ/.test(sourceText)) { parse_errors.push({ path: file, message: 'Precompiled Lua bytecode; not analyzed.' }); continue; }
-    const scanned = scanFile(sourceText.replace(/^﻿/, ''), loaders);
+    const scanned = scanFile(sourceText, loaders);
     if (scanned.errors.length) { parse_errors.push({ path: file, message: scanned.errors.map(e => `line ${e.line}: ${e.message}`).join(' ').slice(0, 600) }); continue; }
-    units.push({ file, ...scanned });
+    units.push({ file, text: sourceText, ...scanned });
   }
 
   // Module index: path without extension, '/'-separated; also directory/init.
@@ -99,6 +101,11 @@ export function extract(root, config) {
       const base = { from: unit.file, specifier: load.specifier, kind: 'require', line: load.line, ...flags };
       if (targets.length === 1) {
         viaCounts[via] += 1;
+        if (load.binding) {
+          unit.moduleVars ??= new Map();
+          const known = unit.moduleVars.get(load.binding);
+          unit.moduleVars.set(load.binding, known === undefined || known === targets[0] ? targets[0] : null);
+        }
         if (targets[0] !== unit.file && !seen.has(targets[0])) { seen.add(targets[0]); imports.push({ ...base, to: targets[0], resolved: true }); }
         continue;
       }
@@ -110,11 +117,13 @@ export function extract(root, config) {
       imports.push({ ...base, resolved: false });
     }
   }
+  const bound = bindLuaCalls(units);
   return {
     schema_version: 1,
+    callModel: LUA_CALL_MODEL,
     repository: { ...describeRepository(root), language: id, adapter: PARSER, adapterRevision: REVISION },
-    files, packageMarkers: [], imports, symbols: [], calls: [],
-    functions: units.flatMap(unit => unit.functions.map(fn => ({ file: unit.file, ...fn }))),
+    files, packageMarkers: [], imports, symbols: [], calls: bound.calls,
+    functions: bound.functions,
     ...(parse_errors.length ? { parse_errors } : {}),
     unresolved,
     languageScope: {
@@ -127,8 +136,63 @@ export function extract(root, config) {
         'A load inside a function body is lazy: it runs when the function is called, so it does not take part in load-time (error) import cycles.',
         'A module name maps to a file the way package.path usually does ("a.b.c" -> a/b/c.lua or a/b/c/init.lua) under lua.roots, otherwise by unique path suffix (shortest wins), then case-insensitively. Custom loaders can map names differently.',
         'Global variables, C#/Lua bindings (xLua, toLua, slua) and runtime module tables are not tracked; CS.* and generated wrappers are not dependencies.',
+        'Calls (lua-source-lexical-v1): every call is recorded. A target is recorded for f() naming a local or file-level function of the same file, for T.f()/T:f() naming a function defined on table T in the same file, for self:f() inside a method of T, and for M.f()/M:f() where M holds a resolved require whose module returns a table with that function. Metatables, inheritance, globals from other files and runtime assignment are not followed.',
         'Function complexity: 1 plus each if/elseif/while/for/repeat/and/or; nesting counts control blocks.',
       ],
     },
   };
+}
+
+export const LUA_CALL_MODEL = 'lua-source-lexical-v1';
+
+// Lexical call binding; see the limitation text above and docs/LUA.md.
+function bindLuaCalls(units) {
+  const functions = [], byFile = new Map();
+  for (const unit of units) {
+    const position = lineIndex(unit.text);
+    unit.position = position;
+    const list = [];
+    for (const { _start, _end, ...fn } of unit.functions) {
+      const record = { file: unit.file, ...fn };
+      if (_start !== undefined && _end !== undefined) {
+        const start = position(_start), end = position(_end);
+        if (start.line === fn.line && end.line === fn.endLine) record.sourceRange = { line: start.line, column: start.column, endLine: end.line, endColumn: end.column,
+          sha256: createHash('sha256').update(unit.text.slice(_start, _end)).digest('hex') };
+      }
+      functions.push(record);
+      if (record.sourceRange) list.push(record);
+    }
+    byFile.set(unit.file, { list, moduleName: unit.moduleName });
+  }
+  const named = (file, names) => (byFile.get(file)?.list || []).filter(fn => names.includes(fn.qualname));
+  const calls = [];
+  for (const unit of units) {
+    for (const call of unit.calls) {
+      const start = unit.position(call.start), end = unit.position(call.end);
+      const base = { file: unit.file, line: start.line, column: start.column, endLine: end.line, endColumn: end.column };
+      let candidates = null;
+      const { segments } = call;
+      const last = segments.at(-1);
+      if (call.receiver === 'bare') {
+        if (!unit.moduleVars?.has(last)) {
+          for (const outer of call.functions) { const hit = named(unit.file, [`${outer}/${last}`]); if (hit.length) { candidates = hit; break; } }
+          candidates ??= named(unit.file, [last]);
+        }
+      } else if (call.receiver === 'qualified') {
+        const table = segments.slice(0, -1).join('.');
+        if (table === 'self') {
+          const method = call.functions.find(q => !q.includes('/') && /[.:]/.test(q));
+          if (method) { const owner = method.replace(/[.:][^.:]+$/, ''); candidates = named(unit.file, [`${owner}.${last}`, `${owner}:${last}`]); }
+        } else if (segments.length === 2 && unit.moduleVars?.get(table)) {
+          const target = unit.moduleVars.get(table), module = byFile.get(target)?.moduleName;
+          candidates = module ? named(target, [`${module}.${last}`, `${module}:${last}`]) : [];
+        } else candidates = named(unit.file, [`${table}.${last}`, `${table}:${last}`]);
+      }
+      if (candidates?.length === 1) {
+        const fn = candidates[0];
+        calls.push({ ...base, resolution: 'lua-source-function', target: { file: fn.file, name: fn.name, line: fn.sourceRange.line, column: fn.sourceRange.column } });
+      } else calls.push({ ...base, resolution: 'unresolved', reason: candidates === null ? 'unsupported-callee' : candidates.length ? 'ambiguous-binding' : 'no-local-function-binding' });
+    }
+  }
+  return { functions, calls };
 }

@@ -640,6 +640,7 @@
               "java-compiler-source-method",
               "cpp-direct-source",
               "csharp-source-method",
+              "lua-source-function",
               "unresolved"
             ]
           },
@@ -1098,6 +1099,7 @@
                   "java-qualified-static-method",
                   "cpp-direct-source",
                   "csharp-source-method",
+                  "lua-source-function",
                   "java-compiler-source-method"
                 ]
               },

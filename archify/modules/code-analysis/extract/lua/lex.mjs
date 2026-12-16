@@ -31,14 +31,14 @@ export function lex(text) {
       continue;
     }
     if (c === '[' && /^\[=*\[/.test(text.slice(i, i + 64))) {
-      const startLine = line;
+      const startLine = line, start = i;
       const lb = longBracket();
       if (!lb.closed) errors.push({ line: startLine, message: 'Unterminated long string.' });
-      tokens.push({ type: 'string', value: lb.body.replace(/^\r?\n/, ''), line: startLine });
+      tokens.push({ type: 'string', value: lb.body.replace(/^\r?\n/, ''), line: startLine, start, end: i });
       continue;
     }
     if (c === '"' || c === "'") {
-      const startLine = line;
+      const startLine = line, start = i;
       let value = '';
       i += 1;
       let closed = false;
@@ -58,27 +58,28 @@ export function lex(text) {
         i += 1;
       }
       if (!closed) { errors.push({ line: startLine, message: 'Unterminated string.' }); }
-      tokens.push({ type: 'string', value, line: startLine });
+      tokens.push({ type: 'string', value, line: startLine, start, end: i });
       continue;
     }
     if (/[A-Za-z_\u0080-￿]/.test(c)) {
       const start = i;
       while (i < n && /[A-Za-z0-9_\u0080-￿]/.test(text[i])) i += 1;
-      tokens.push({ type: 'id', value: text.slice(start, i), line });
+      tokens.push({ type: 'id', value: text.slice(start, i), line, start, end: i });
       continue;
     }
     if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(text[i + 1] || ''))) {
+      const start = i;
       while (i < n && /[0-9A-Za-z_.]/.test(text[i])) {
         if ((text[i] === 'e' || text[i] === 'E' || text[i] === 'p' || text[i] === 'P') && (text[i + 1] === '-' || text[i + 1] === '+')) i += 1;
         i += 1;
       }
-      tokens.push({ type: 'number', value: '', line });
+      tokens.push({ type: 'number', value: '', line, start, end: i });
       continue;
     }
     const three = text.slice(i, i + 3);
     const two = text.slice(i, i + 2);
     const op = three === '...' ? three : ['==', '~=', '<=', '>=', '..', '::', '//', '<<', '>>'].includes(two) ? two : c;
-    tokens.push({ type: 'punct', value: op, line });
+    tokens.push({ type: 'punct', value: op, line, start: i, end: i + op.length });
     i += op.length;
   }
   return { tokens, errors };

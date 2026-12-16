@@ -82,8 +82,9 @@ export function buildQuestion({ question, entry, symbol, context = null, root, f
       || (language === 'go' && /^go-parser@\d/.test(adapter) && /\.go$/.test(entry || ''))
       || (language === 'rust' && /^rust-syn@\d/.test(adapter) && /\.rs$/.test(entry || ''))
       || (language === 'csharp' && /^archify-csharp-scanner@\d/.test(adapter) && /\.cs$/.test(entry || ''))
+      || (language === 'lua' && /^archify-lua-scanner@\d/.test(adapter) && /\.lua(?:\.txt|\.bytes)?$/.test(entry || ''))
       || (['c', 'cpp'].includes(language) && /^libclang@/.test(adapter)));
-  if (!jsEntry && !savedEntry) fail('task/entry-invalid', 'Question mode needs a supported implementation file captured by matching raw facts.', { subject: { entry }, supportedFixes: ['pass a captured JS/TS, Python, Java, Go, Rust, C#, C or C++ source file and its matching analysis directory'] });
+  if (!jsEntry && !savedEntry) fail('task/entry-invalid', 'Question mode needs a supported implementation file captured by matching raw facts.', { subject: { entry }, supportedFixes: ['pass a captured JS/TS, Python, Java, Go, Rust, C#, Lua, C or C++ source file and its matching analysis directory'] });
   const cppContext = ['c', 'cpp'].includes(language) ? (context || (/\.(?:c|cc|cpp|cxx|C)$/.test(entry) ? entry : null)) : null;
   if (['c', 'cpp'].includes(language) && !cppContext) fail('task/context-required', 'A C/C++ header entry needs --context <translation-unit> from the saved analysis.', {
     subject: { entry }, evidence: { available: facts.languageScope?.fileContexts?.[entry] || [] }, supportedFixes: ['pass a translation unit listed in languageScope.fileContexts for this header'],

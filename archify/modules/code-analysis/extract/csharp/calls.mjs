@@ -9,23 +9,9 @@
 // No overload resolution by argument type, inheritance lookup, extension
 // methods, delegates or virtual dispatch: those calls stay unresolved.
 import { createHash } from 'node:crypto';
+import { lineIndex } from '../shared/positions.mjs';
 
 export const CALL_MODEL = 'csharp-source-lexical-v1';
-
-// One-based UTF-16 line/column for offsets, breaking lines at \r\n, \n and \r.
-export function lineIndex(text) {
-  const starts = [0];
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '\r') { if (text[i + 1] === '\n') i += 1; starts.push(i + 1); }
-    else if (c === '\n') starts.push(i + 1);
-  }
-  return offset => {
-    let lo = 0, hi = starts.length - 1;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= offset) lo = mid; else hi = mid - 1; }
-    return { line: lo + 1, column: offset - starts[lo] + 1 };
-  };
-}
 
 // Adds sourceRange to measured functions and binds calls. `units` carry the
 // decoded text used for scanning (BOM removed) as unit.text.
