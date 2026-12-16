@@ -16,7 +16,7 @@ export function buildModuleGraph(facts, config = {}) {
   const options = { depth: 2, excludeRoles: ['test', 'generated'], groups: {}, packageBoundaries: true, ...(config.modules || {}) };
   const lang = facts.repository.language;
   const isTs = lang === 'ts';
-  const countEager = lang !== 'java' && lang !== 'rust' && lang !== 'c' && lang !== 'cpp';
+  const countEager = lang !== 'java' && lang !== 'rust' && lang !== 'c' && lang !== 'cpp' && lang !== 'csharp';
   const excluded = new Set(options.excludeRoles);
   const groupMatchers = Object.entries(options.groups).map(([id, globs]) => [id, matcher(Array.isArray(globs) ? globs : [globs])]);
   // Adapters list only parsed sources in `files`; marker files such as

@@ -1,0 +1,97 @@
+# C# source analysis
+
+From the `archify/` package directory:
+
+```sh
+node bin/archify.mjs code-analysis check /path/to/csharp-repo --language csharp --out out/csharp
+```
+
+`--language csharp` can be omitted when C# is the only supported language in
+the tree (for example a Unity project whose other scripts are Lua). The default
+include list is unchanged, so a JS/TS, Python, Java, Go or Rust tree that also
+holds `.cs` files keeps its earlier language; pass `--language csharp` to
+analyze the C# files instead.
+
+The adapter reads captured UTF-8 source (a BOM is accepted). It does not run
+`dotnet`, MSBuild, Roslyn, source generators, the Unity editor or the analyzed
+code, and needs no .NET SDK. Broken files stay in `files` and `parse_errors`
+and contribute no dependencies.
+
+## What is recorded
+
+A pure-JavaScript lexer skips comments, every string form (regular, verbatim,
+interpolated, raw) and character literals, and keeps only the first branch of
+each `#if` group (no define symbols are evaluated). A scanner then indexes:
+
+- namespaces (block and file-scoped);
+- type declarations: `class`, `struct`, `interface`, `enum`, `record`,
+  `record struct`, `delegate`, nested types and generic arity;
+- `using N;`, `using static T;`, `using A = N.T;` and `global using`;
+- dotted names that may denote a type.
+
+A name binds by looking in enclosing types, then enclosing namespaces from the
+innermost outwards, then `using` directives of the file and global usings of
+the same assembly. `X` also matches an `XAttribute` type. A file dependency is
+recorded when exactly one analyzed type matches. A type declared in several
+files (partial types) gets an edge to each file and is listed in
+`languageScope.multiFileTypes`. Names that match several types through
+`using` directives are recorded as unresolved (`unknown`). A `using`
+namespace that no analyzed file declares (BCL, `UnityEngine`, NuGet packages)
+is recorded as an `external` unresolved import; other external names are not
+recorded.
+
+## Project layouts
+
+`languageScope.layout` records how assembly boundaries were derived:
+
+| Layout | When | Assemblies |
+|---|---|---|
+| `unity` | `ProjectSettings/ProjectVersion.txt` and sources under `Assets/` or `Packages/` | `.asmdef` (`references` by name or `GUID:` through `.asmdef.meta`) and `.asmref`; other files under `Assets/` go to `Assembly-CSharp`, with `-firstpass` for `Plugins/`, `Standard Assets/` and `Pro Standard Assets/`, and `-Editor` for `Editor/` folders. Generated `.csproj`/`.sln` files are ignored. |
+| `dotnet` | any captured `.csproj` | Each `.csproj` is one assembly, read as XML without MSBuild evaluation. SDK-style projects own the `.cs` files under their folder (honouring `<Compile Remove>`); legacy projects use their `<Compile Include>` list. `ProjectReference` is transitive. |
+| `loose` | neither | One assembly. |
+
+Unity predefined assemblies see auto-referenced `.asmdef` assemblies; an
+editor-only `.asmdef` (`includePlatforms: ["Editor"]`) is visible to the editor
+assemblies only. A reference into an assembly that the source assembly does
+not reference is still recorded and listed in
+`languageScope.crossAssemblyReferences` (up to 200; the total is in
+`crossAssemblyReferenceCount`). This is often a missing reference or a name
+collision worth checking.
+
+`bin/`, `obj/`, `.vs/` and Unity's `Library/`, `Temp/`, `Logs/` and
+`UserSettings/` are never analyzed. `*.g.cs`, `*.g.i.cs`, `*.Designer.cs`,
+`*.generated.cs` and `*.AssemblyInfo.cs` files are classified as generated and
+left out of the module graph by the default role policy.
+
+## Configuration
+
+```json
+{ "csharp": { "generated": ["Assets/XLua/Gen/**", "Assets/Generated/**"] } }
+```
+
+`csharp.generated` marks more generated folders, such as script-binding or
+interop wrappers, so that they do not dominate the graph.
+
+## Limitations
+
+- No semantic binding: no overload resolution, inheritance member lookup, type
+  inference or extension-method binding. A member or local named like an
+  analyzed type can still produce an edge.
+- Interpolation holes are skipped. Reflection, string-based calls
+  (`SendMessage`, `Invoke`) and references from data files (Unity scenes and
+  prefabs, XAML) are not visible.
+- `#elif`/`#else` branches are not scanned.
+- Functions, calls and complexity metrics are not collected yet (`calls` is
+  empty and no call model is recorded).
+
+## Standalone export
+
+The adapter can also run on its own and write only the raw facts, for tools
+that consume dependency evidence outside Archify:
+
+```sh
+node modules/code-analysis/extract/csharp/standalone.mjs /path/to/csharp-repo --out csharp-facts.json
+```
+
+The output is the same schema-checked `raw-facts` document a `check` run
+writes (`raw-facts.schema.json`).

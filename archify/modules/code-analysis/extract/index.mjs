@@ -5,12 +5,13 @@ import * as goAdapter from './go/index.mjs';
 import * as rustAdapter from './rust/index.mjs';
 import * as cAdapter from './c/index.mjs';
 import * as cppAdapter from './cpp/index.mjs';
+import * as csharpAdapter from './csharp/index.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fail } from './shared/diagnostics.mjs';
 import { JAVA_BUILD_MARKERS, listFiles } from './shared/files.mjs';
 
-const INVENTORY_ADAPTERS = [tsAdapter, pyAdapter, javaAdapter, goAdapter, rustAdapter];
+const INVENTORY_ADAPTERS = [tsAdapter, pyAdapter, javaAdapter, goAdapter, rustAdapter, csharpAdapter];
 const ADAPTERS = [...INVENTORY_ADAPTERS, cAdapter, cppAdapter];
 
 export function selectAdapter(root, config, requested) {
@@ -27,6 +28,8 @@ export function selectAdapter(root, config, requested) {
   const matched = ADAPTERS.filter((a) => INVENTORY_ADAPTERS.includes(a)
     ? a.detect(root, config, files)
     : a.detect(root, config));
+  // C# is outside the default include list; offer it only when nothing else matched.
+  if (!matched.length && csharpAdapter.detectFallback(root, config)) return csharpAdapter;
   if (!matched.length) fail('extract/adapter-undetected', 'No language adapter matched the analyzed directory.', {
     subject: { root }, evidence: { supported },
     supportedFixes: ['point at a directory containing supported source files', 'pass --language explicitly'],

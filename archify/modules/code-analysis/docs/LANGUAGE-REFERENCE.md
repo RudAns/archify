@@ -92,6 +92,20 @@ source definitions and bounded direct-call navigation under each recorded
 translation-unit context. See [C/C++ support and limitations](C_CPP.md) for
 configuration, platform status, questions and unknowns.
 
+## C#
+
+```sh
+node archify/bin/archify.mjs code-analysis check /path/to/project --language csharp --out out/csharp --fail-on never
+```
+
+C# needs no .NET SDK, MSBuild or Unity editor. A pure-JavaScript lexer indexes
+namespaces, type declarations, `using` directives and dotted names, and records
+a file dependency when a name binds to exactly one analyzed type. Assemblies
+come from `.csproj` files, Unity `.asmdef`/`.asmref` files and Unity's
+predefined assemblies, or one assembly for a loose folder. A tree whose only
+supported sources are C# is selected automatically; otherwise pass
+`--language csharp`. See [C# support and limitations](CSHARP.md).
+
 ## Evidence
 
 For every language, `raw-facts.json` records parsed files, source locations,

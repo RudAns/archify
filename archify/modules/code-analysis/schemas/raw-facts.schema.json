@@ -80,7 +80,8 @@
             "go",
             "rust",
             "c",
-            "cpp"
+            "cpp",
+            "csharp"
           ]
         },
         "adapter": {
@@ -1159,6 +1160,176 @@
     },
     "languageScope": {
       "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "language",
+            "layout",
+            "assemblies",
+            "types",
+            "namespaces",
+            "multiFileTypes",
+            "crossAssemblyReferences",
+            "crossAssemblyReferenceCount",
+            "diagnostics",
+            "limitations"
+          ],
+          "properties": {
+            "language": {
+              "const": "csharp"
+            },
+            "layout": {
+              "enum": [
+                "dotnet",
+                "unity",
+                "loose"
+              ],
+              "description": "How assembly boundaries were derived: .csproj files, Unity .asmdef/predefined assemblies, or one assembly for a loose folder."
+            },
+            "assemblies": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "file",
+                  "references",
+                  "files"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "file": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "references": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "files": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            },
+            "types": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "namespaces": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "multiFileTypes": {
+              "type": "array",
+              "description": "Types declared in more than one file (partial types or duplicates); a reference records an edge to each file.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "files",
+                  "partial"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "partial": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "crossAssemblyReferences": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "from",
+                  "specifier",
+                  "line",
+                  "fromAssembly",
+                  "toAssemblies"
+                ],
+                "properties": {
+                  "from": {
+                    "$ref": "#/$defs/repoPath"
+                  },
+                  "specifier": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "fromAssembly": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "toAssemblies": {
+                    "type": "array",
+                    "items": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "crossAssemblyReferenceCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "diagnostics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "file",
+                  "message"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "limitations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
         {
           "type": "object",
           "additionalProperties": false,

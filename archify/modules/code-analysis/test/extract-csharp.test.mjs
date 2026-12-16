@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { loadConfig, extractFacts, buildGraph, evaluateGraph } from '../lib/analysis.mjs';
+import { selectAdapter } from '../extract/index.mjs';
+import { lex } from '../extract/csharp/lex.mjs';
+import { scanFile } from '../extract/csharp/scan.mjs';
+
+function fixture(t, sources) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-csharp-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [file, text] of Object.entries(sources)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  }
+  return root;
+}
+const capture = (root, overrides = {}) => extractFacts(root, { language: 'csharp', config: { ...loadConfig(), ...overrides } }).facts;
+const edges = facts => facts.imports.filter(i => i.resolved).map(i => `${i.from} -> ${i.to} (${i.specifier})`).sort();
+
+test('csharp: lexer skips comments, every string form, and later #if branches', () => {
+  const source = [
+    'using System; // class Fake {}',
+    '/* class Hidden { } */',
+    'class A { string a = @"x""}"; string b = $"{new B()}}}"; char c = \'{\';',
+    '  string r = """',
+    '   raw "class X {}"',
+    '   """;',
+    '#if FOO',
+    'class C : D {',
+    '#else',
+    'class C : E {',
+    '#endif',
+    '} }',
+  ].join('\n');
+  const { tokens, errors } = lex(source);
+  assert.deepEqual(errors, []);
+  const ids = tokens.filter(t => t.type === 'id').map(t => t.value);
+  assert.ok(!ids.includes('Fake') && !ids.includes('Hidden') && !ids.includes('X') && !ids.includes('E'));
+  assert.deepEqual(scanFile(source).types.map(t => t.key), ['A', 'A.C']);
+  assert.equal(tokens.find(t => t.value === 'C').line, 8);
+});
+
+test('csharp: scanner records namespaces, nested/generic/partial types and using forms', () => {
+  const scanned = scanFile([
+    'global using Sys = System.Text;',
+    'using static Game.Util.MathX;',
+    'namespace Game.Core {',
+    '  public partial class Player<T> : Base, IHit { class Inner {} public delegate void Hit(Enemy e); }',
+    '  public record struct P2(int X);',
+    '  interface IThing<T, U> where T : class, new() {}',
+    '}',
+    'namespace Tools;',
+    'enum Kind { A, B }',
+  ].join('\n'));
+  assert.deepEqual(scanned.types.map(t => [t.key, t.partial]), [
+    ['Game.Core.Player`1', true], ['Game.Core.Player.Inner', false], ['Game.Core.Player.Hit', false],
+    ['Game.Core.P2', false], ['Game.Core.IThing`2', false], ['Tools.Kind', false],
+  ]);
+  assert.deepEqual(scanned.usings.map(u => [u.kind, u.alias, u.target, u.global]), [
+    ['alias', 'Sys', 'System.Text', true], ['static', null, 'Game.Util.MathX', false],
+  ]);
+  assert.deepEqual(scanned.namespaces.sort(), ['Game', 'Game.Core', 'Tools']);
+});
+
+test('csharp: .NET projects resolve through namespaces, usings, aliases and ProjectReference', t => {
+  const root = fixture(t, {
+    'App.sln': '',
+    'src/App/App.csproj': '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="..\\Core\\Core.csproj" /></ItemGroup></Project>',
+    'src/App/Program.cs': 'using Acme.Core;\nusing Models = Acme.Core.Models;\nusing System.Linq;\nnamespace Acme.App;\nclass Program { static void Main() { var s = new Service(); Models.User u = null; Helper.Run(); } }\n',
+    'src/App/Helper.cs': 'namespace Acme.App { static class Helper { public static void Run() {} } }\n',
+    'src/App/MainForm.Designer.cs': 'namespace Acme.App { partial class MainForm { } }\n',
+    'src/App/MainForm.cs': 'namespace Acme.App { partial class MainForm { Helper h; } }\n',
+    'src/App/obj/Debug/App.AssemblyInfo.cs': 'class Ignored {}',
+    'src/Core/Core.csproj': '<Project Sdk="Microsoft.NET.Sdk" />',
+    'src/Core/Service.cs': 'namespace Acme.Core { public class Service { Models.User owner; } }\n',
+    'src/Core/Models/User.cs': 'namespace Acme.Core.Models { public class User { Acme.App.Program p; } }\n',
+  });
+  const facts = capture(root);
+  assert.equal(facts.repository.language, 'csharp');
+  assert.deepEqual(edges(facts), [
+    'src/App/MainForm.cs -> src/App/Helper.cs (Acme.App.Helper)',
+    'src/App/Program.cs -> src/App/Helper.cs (Acme.App.Helper)',
+    'src/App/Program.cs -> src/Core/Models/User.cs (Acme.Core.Models.User)',
+    'src/App/Program.cs -> src/Core/Service.cs (Acme.Core.Service)',
+    'src/Core/Models/User.cs -> src/App/Program.cs (Acme.App.Program)',
+    'src/Core/Service.cs -> src/Core/Models/User.cs (Acme.Core.Models.User)',
+  ]);
+  assert.ok(!facts.files.some(f => f.path.includes('/obj/')));
+  assert.equal(facts.files.find(f => f.path.endsWith('MainForm.Designer.cs')).role, 'generated');
+  assert.equal(facts.unresolved.external, 1); // System.Linq
+  const scope = facts.languageScope;
+  assert.equal(scope.layout, 'dotnet');
+  assert.deepEqual(scope.assemblies.map(a => [a.name, a.references, a.files]), [['App', ['Core'], 4], ['Core', [], 2]]);
+  // Core does not reference App: the edge is kept and reported.
+  assert.deepEqual(scope.crossAssemblyReferences.map(r => [r.from, r.specifier, r.toAssemblies]), [['src/Core/Models/User.cs', 'Acme.App.Program', ['App']]]);
+  assert.deepEqual(scope.multiFileTypes, [{ type: 'Acme.App.MainForm', files: ['src/App/MainForm.Designer.cs', 'src/App/MainForm.cs'], partial: true }]);
+  const graph = buildGraph(facts, loadConfig());
+  evaluateGraph(graph, loadConfig(), facts);
+});
+
+test('csharp: Unity layout uses asmdef, GUID references and predefined assemblies', t => {
+  const root = fixture(t, {
+    'ProjectSettings/ProjectVersion.txt': 'm_EditorVersion: 2022.3.0f1\n',
+    'Assembly-CSharp.csproj': '<Project Sdk="Microsoft.NET.Sdk" />',
+    'Library/PackageCache/x/Cached.cs': 'class Cached {}',
+    'Assets/Plugins/Json/Json.cs': 'public static class Json { }',
+    'Assets/Scripts/Game/Game.asmdef': '{ "name": "Game", "references": ["GUID:abc123"] }',
+    'Assets/Scripts/Game/Player.cs': 'using UnityEngine;\nusing Fw;\npublic class Player : MonoBehaviour { Timer t; }\n',
+    'Assets/Scripts/Framework/Framework.asmdef': '{ "name": "Framework" }',
+    'Assets/Scripts/Framework/Framework.asmdef.meta': 'fileFormatVersion: 2\nguid: abc123\n',
+    'Assets/Scripts/Framework/Timer.cs': 'namespace Fw { public class Timer { } }\n',
+    'Assets/Scripts/Loose/Boot.cs': 'class Boot { Player p; Fw.Timer t; void A() { Json.ToString(); } }\n',
+    'Assets/Scripts/Loose/Editor/BootEditor.cs': 'class BootEditor { Boot b; }\n',
+    'Packages/com.acme.tools/Runtime/Tools.asmdef': '{ "name": "Acme.Tools", "autoReferenced": false }',
+    'Packages/com.acme.tools/Runtime/Tool.cs': 'namespace Acme.Tools { class Tool { } }\n',
+    'Assets/Scripts/Framework/Editor/FwEditor.asmdef': '{ "name": "Framework.Editor", "includePlatforms": ["Editor"] }',
+    'Assets/Scripts/Framework/Editor/TimerInspector.cs': 'namespace Fw.EditorTools { class TimerInspector { Timer t; } }\n',
+  });
+  const facts = capture(root);
+  assert.ok(!facts.files.some(f => f.path.startsWith('Library/')));
+  const scope = facts.languageScope;
+  assert.equal(scope.layout, 'unity');
+  const byName = Object.fromEntries(scope.assemblies.map(a => [a.name, a]));
+  assert.deepEqual(byName.Game.references, ['Framework']);
+  assert.equal(byName['Assembly-CSharp'].files, 1);
+  assert.equal(byName['Assembly-CSharp-Editor'].files, 1);
+  assert.equal(byName['Assembly-CSharp-firstpass'].files, 1);
+  assert.equal(byName['Acme.Tools'].files, 1);
+  assert.ok(!byName['Assembly-CSharp'].references.includes('Acme.Tools'));
+  assert.ok(!byName['Assembly-CSharp'].references.includes('Framework.Editor'));
+  assert.ok(byName['Assembly-CSharp-Editor'].references.includes('Framework.Editor'));
+  assert.equal(byName['Framework.Editor'].files, 1);
+  assert.deepEqual(edges(facts), [
+    'Assets/Scripts/Framework/Editor/TimerInspector.cs -> Assets/Scripts/Framework/Timer.cs (Fw.Timer)',
+    'Assets/Scripts/Game/Player.cs -> Assets/Scripts/Framework/Timer.cs (Fw.Timer)',
+    'Assets/Scripts/Loose/Boot.cs -> Assets/Plugins/Json/Json.cs (Json)',
+    'Assets/Scripts/Loose/Boot.cs -> Assets/Scripts/Framework/Timer.cs (Fw.Timer)',
+    'Assets/Scripts/Loose/Boot.cs -> Assets/Scripts/Game/Player.cs (Player)',
+    'Assets/Scripts/Loose/Editor/BootEditor.cs -> Assets/Scripts/Loose/Boot.cs (Boot)',
+  ]);
+  // Framework.Editor declares no reference to Framework: kept and reported.
+  assert.deepEqual(scope.crossAssemblyReferences.map(r => [r.fromAssembly, r.specifier]), [['Framework.Editor', 'Fw.Timer']]);
+  evaluateGraph(buildGraph(facts, loadConfig()), loadConfig(), facts);
+});
+
+test('csharp: loose folders, ambiguity, generated globs and parse errors', t => {
+  const root = fixture(t, {
+    'A.cs': 'using N1; using N2;\nclass A { Dup d; Only o; }\n',
+    'N1.cs': 'namespace N1 { class Dup {} class Only {} }',
+    'N2.cs': 'namespace N2 { class Dup {} }',
+    'Gen/Wrap.cs': 'class Wrap { A a; }',
+    'Broken.cs': 'class Broken { void M() { var s = "unterminated; } }',
+  });
+  const facts = capture(root, { csharp: { generated: ['Gen/**'] } });
+  assert.equal(facts.languageScope.layout, 'loose');
+  assert.deepEqual(edges(facts), ['A.cs -> N1.cs (N1.Only)', 'Gen/Wrap.cs -> A.cs (A)']);
+  assert.ok(facts.imports.some(i => !i.resolved && i.specifier === 'Dup'));
+  assert.equal(facts.files.find(f => f.path === 'Gen/Wrap.cs').role, 'generated');
+  assert.deepEqual(facts.parse_errors.map(e => e.path), ['Broken.cs']);
+  assert.throws(() => capture(root, { csharp: { generated: 'Gen' } }), /csharp\.generated/);
+});
+
+test('csharp: automatic selection picks C# for a C#-only tree', t => {
+  const root = fixture(t, { 'src/A.cs': 'class A {}' });
+  assert.equal(selectAdapter(root, loadConfig()).id, 'csharp');
+});
+
+test('csharp: default inventory is unchanged; a tree with other supported sources keeps its language', t => {
+  const root = fixture(t, { 'src/a.ts': 'export const a = 1;', 'Tools/B.cs': 'class B {}', 'scripts/x.lua': 'return 1' });
+  assert.ok(!loadConfig().include.includes('**/*.cs'));
+  assert.equal(selectAdapter(root, loadConfig()).id, 'ts');
+  const lua = fixture(t, { 'Assets/A.cs': 'class A {}', 'Lua/main.lua': 'require "x"' });
+  assert.equal(selectAdapter(lua, loadConfig()).id, 'csharp');
+});
+
+test('csharp: standalone export writes schema-checked raw facts', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const root = fixture(t, { 'A.cs': 'class A { B b; }', 'B.cs': 'class B {}' });
+  const out = path.join(root, 'facts.json');
+  const result = spawnSync(process.execPath, [new URL('../extract/csharp/standalone.mjs', import.meta.url).pathname, root, '--out', out], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const facts = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(facts.repository.language, 'csharp');
+  assert.deepEqual(edges(facts), ['A.cs -> B.cs (B)']);
+});
