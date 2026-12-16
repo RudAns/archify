@@ -14,7 +14,7 @@ export function resolveReferences(units, scope) {
     for (const ns of unit.namespaces) namespaces.add(ns);
     for (const type of unit.types) {
       if (!types.has(type.key)) types.set(type.key, []);
-      types.get(type.key).push({ file: unit.file, assembly: unit.assembly, partial: type.partial });
+      types.get(type.key).push({ file: unit.file, assembly: unit.assembly, partial: type.partial, conditional: !!type.conditional });
     }
   }
   const rootNamespaces = new Set([...namespaces].map(ns => ns.split('.')[0]));
@@ -25,7 +25,9 @@ export function resolveReferences(units, scope) {
   }
   const keyOf = (name, arity) => name + (arity ? `\`${arity}` : '');
   const join = (...parts) => parts.filter(Boolean).join('.');
-  const lookupAll = (full, arity) => types.get(keyOf(full, arity)) || (arity ? null : types.get(`${full}Attribute`)) || null;
+  // `X` also names `XAttribute`, but only where an attribute is written.
+  let attributePosition = false;
+  const lookupAll = (full, arity) => types.get(keyOf(full, arity)) || (arity || !attributePosition ? null : types.get(`${full}Attribute`)) || null;
 
   const imports = [];
   const unresolved = { external: 0, outside: 0, unknown: 0, opaque: 0 };
@@ -35,9 +37,13 @@ export function resolveReferences(units, scope) {
     // Types in assemblies this one does not reference are not in scope: they
     // must not hide a visible (often external) type of the same name. They are
     // used only when nothing visible binds, and then reported as cross-assembly.
-    let visibleOnly = true;
+    let visibleOnly = true, wellKnown = false;
+    attributePosition = false;
     const lookup = (full, arity) => {
-      const decls = lookupAll(full, arity);
+      let decls = lookupAll(full, arity);
+      // A declaration inside an #if block (often a legacy-version shim) must not
+      // hide a well-known type of an imported external namespace.
+      if (decls && wellKnown) { decls = decls.filter(d => !d.conditional); if (!decls.length) decls = null; }
       if (!decls || !visibleOnly) return decls;
       const visible = decls.filter(d => scope.canSee(unit.assembly, d.assembly));
       return visible.length ? visible : null;
@@ -64,8 +70,13 @@ export function resolveReferences(units, scope) {
         imports.push({ from: unit.file, to: file, specifier, kind: 'static', line, resolved: true, ...(conditional ? { conditional: true } : {}) });
       }
     };
-    const externalNames = new Set(usings.filter(u => u.kind === 'namespace' && !namespaces.has(u.target)).flatMap(u => [...(KNOWN_EXTERNAL.get(u.target) || [])]));
+    // Well-known names of imported external namespaces, unless the tree itself
+    // declares that exact type (a project may add types to namespace UnityEngine).
+    const externalNames = new Set(usings.filter(u => u.kind === 'namespace')
+      .flatMap(u => [...(KNOWN_EXTERNAL.get(u.target) || [])].filter(name => !types.has(`${u.target}.${name}`))));
     const resolveScoped = ref => {
+      attributePosition = !!ref.attribute;
+      wellKnown = !ref.absolute && externalNames.has(ref.segments[0]);
       visibleOnly = true;
       const hit = resolve(ref);
       if (hit?.decls) return hit;
@@ -142,7 +153,7 @@ export function resolveReferences(units, scope) {
       for (let j = segments.length; j > 0; j--) {
         const full = join(base, ...segments.slice(0, j));
         const decls = lookup(full, j === segments.length ? arity : 0);
-        if (decls) return { key: keyOf(full, j === segments.length ? arity : 0), decls };
+        if (decls) { const key = keyOf(full, j === segments.length ? arity : 0); return { key: types.has(key) ? key : `${full}Attribute`, decls }; }
       }
       return null;
     }

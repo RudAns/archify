@@ -240,3 +240,20 @@ test('csharp: field-test regressions (shadowing, outside files, GBK, verbatim qu
   assert.equal(scope.crossAssemblyConditionalCount, 1);
   assert.ok(scope.diagnostics.some(d => /Duplicate assembly name Dup/.test(d.message)));
 });
+
+test('csharp: #if shims and XAttribute matching do not capture well-known or plain names', t => {
+  const root = fixture(t, {
+    'ProjectSettings/ProjectVersion.txt': 'm_EditorVersion: 2021.3.0f1\n',
+    'Assets/Editor/Shim/Legacy.cs': '#if UNITY_4_7\npublic static class Debug { }\n#endif\n',
+    'Assets/Editor/Tool.cs': 'using UnityEngine;\nclass Tool { void M() { Debug.Log(1); } }\n',
+    'Assets/Plugins/Ext/UnityEngine.Extra.cs': 'namespace UnityEngine { public static class ExtraUtil { } }\n',
+    'Assets/Scripts/Attrs.cs': 'using System;\npublic class ColorAttribute : Attribute { }\npublic class TagAttribute : Attribute { }\n',
+    'Assets/Scripts/Use.cs': 'using UnityEngine;\n[Tag]\nclass Use { [Color, Tag] int a; Color c = Color.red; void M() { Debug.Log(1); ExtraUtil.X(); var x = arr[Tag]; } }\n',
+  });
+  const facts = capture(root);
+  assert.deepEqual(edges(facts), [
+    'Assets/Scripts/Use.cs -> Assets/Plugins/Ext/UnityEngine.Extra.cs (UnityEngine.ExtraUtil)',
+    'Assets/Scripts/Use.cs -> Assets/Scripts/Attrs.cs (ColorAttribute)',
+    'Assets/Scripts/Use.cs -> Assets/Scripts/Attrs.cs (TagAttribute)',
+  ]);
+});

@@ -36,7 +36,10 @@ lookup, so a same-named type elsewhere cannot hide an external one (for
 example a stand-in `Mathf` in an unreferenced assembly versus
 `UnityEngine.Mathf`). A name binds by looking in enclosing types, then enclosing namespaces from the
 innermost outwards, then `using` directives of the file and global usings of
-the same assembly. `X` also matches an `XAttribute` type. A file dependency is
+the same assembly. In attribute position (`[X]`), `X` also matches an
+`XAttribute` type. A type declared inside an `#if` block does not hide a
+well-known type of an imported external namespace (for example a
+`#if UNITY_4_7` shim named `Debug` versus `UnityEngine.Debug`). A file dependency is
 recorded when exactly one analyzed type matches. A type declared in several
 files (partial types) gets an edge to each file and is listed in
 `languageScope.multiFileTypes`. Names that match several types through
@@ -124,3 +127,12 @@ node modules/code-analysis/bin/csharp-facts.mjs /path/to/csharp-repo --out cshar
 
 The output is the same schema-checked `raw-facts` document a `check` run
 writes (`raw-facts.schema.json`).
+
+## Large projects
+
+On a Unity client of about 9,500 C# files, extraction takes roughly 80
+seconds and a full `check` about 8 minutes, with a peak of about 3 GB in the
+analysis process. The analysis runs in a child Node process, so raise its heap
+with `NODE_OPTIONS=--max-old-space-size=8192`; a `--max-old-space-size` flag
+on the parent `node` command is not passed on. `bin/csharp-facts.mjs` runs the
+extraction alone when only the dependency facts are needed.

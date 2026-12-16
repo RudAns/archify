@@ -127,7 +127,7 @@ export function scanFile(text) {
       const arity = arityAt(j + 2);
       let m = k - 1, partial = false;
       while (m >= 0 && at(m).type === 'id' && MODIFIERS.has(at(m).value)) { if (at(m).value === 'partial') partial = true; m -= 1; }
-      declare(nameToken.value, arity.arity, partial, nameToken.line, at(j).value === 'record' ? 'record' : at(j).value);
+      declare(nameToken.value, arity.arity, partial, nameToken.line, at(j).value === 'record' ? 'record' : at(j).value, !!nameToken.cond);
       pending = { kind: 'type', name: nameToken.value };
       k = arity.next - 1;
       continue;
@@ -154,6 +154,29 @@ export function scanFile(text) {
     k = addReference(k) - 1;
   }
 
+  // True when the name at k starts an attribute: [Name] or [A, Name] where the
+  // bracket opens in a declaration position (not an indexer or array type).
+  function attributeName(k) {
+    const before = at(k - 1);
+    if (!before || before.type !== 'punct') return false;
+    if (before.value === ':' && (is(k - 2, 'assembly') || is(k - 2, 'module') || is(k - 2, 'return') || is(k - 2, 'field') || is(k - 2, 'method') || is(k - 2, 'param') || is(k - 2, 'property') || is(k - 2, 'type'))) return is(k - 3, '[') && attributeBracket(k - 3);
+    if (before.value === '[') return attributeBracket(k - 1);
+    if (before.value !== ',') return false;
+    // Walk back to the enclosing '[' at depth 0.
+    let depth = 0;
+    for (let j = k - 2; j >= 0 && j > k - 400; j--) {
+      const v = at(j).type === 'punct' ? at(j).value : null;
+      if (v === ')' || v === ']') depth += 1;
+      else if (v === '(') { if (depth === 0) return false; depth -= 1; }
+      else if (v === '[') { if (depth === 0) return attributeBracket(j); depth -= 1; }
+      else if (v === ';' || v === '{' || v === '}') return false;
+    }
+    return false;
+  }
+  function attributeBracket(j) {
+    const before = at(j - 1);
+    return !before || (before.type === 'punct' && [';', '{', '}', ']', '(', ','].includes(before.value));
+  }
   function top() { return frames[frames.length - 1]; }
   function inFunction() { return frames.some(frame => frame.kind === 'function'); }
   function owners() { return frames.filter(f => f.kind === 'type' || f.kind === 'property' || f.kind === 'function').map(f => f.name); }
@@ -214,10 +237,10 @@ export function scanFile(text) {
     return null;
   }
 
-  function declare(name, arity, partial, line, keyword) {
+  function declare(name, arity, partial, line, keyword, conditional = false) {
     const outer = enclosingTypes();
     const namespace = currentNamespace();
-    types.push({ name, arity, namespace, outer: outer.join('.'), partial, line, keyword,
+    types.push({ name, arity, namespace, outer: outer.join('.'), partial, line, keyword, conditional,
       key: [namespace, ...outer, name].filter(Boolean).join('.') + (arity ? `\`${arity}` : '') });
   }
 
@@ -229,7 +252,7 @@ export function scanFile(text) {
     // a single identifier followed by '(' is an invocation, not a type.
     if (name.segments.length === 1 && is(name.next, '(') && !is(k - 1, 'new')) return name.next;
     const arity = arityAt(name.next);
-    references.push({ segments: name.segments, arity: arity.arity, line: at(k).line, absolute, conditional: !!at(k).cond,
+    references.push({ segments: name.segments, arity: arity.arity, line: at(k).line, absolute, conditional: !!at(k).cond, attribute: attributeName(k),
       namespace: currentNamespace(), outer: enclosingTypes() });
     return name.next;
   }
