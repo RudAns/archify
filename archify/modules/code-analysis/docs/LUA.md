@@ -43,11 +43,11 @@ matches:
   a unique global function `f` defined in another file;
 - `T.f()` / `T:f()`: `T.f` or `T:f` on a table or class of the same file, a
   required module's returned table, or a class or global table known by its
-  global name (`ed.Mvc.GetProxy`), then up its `class()` base chain;
+  global name (`app.Services.Get`), then up its `class()` base chain;
 - `self:f()` / `self.f()` inside `function T:g()`: `T.f`/`T:f`, then up the
   base chain of `T`;
 - `Factory(X):f()` where `Factory` is listed in `lua.factories` and `X` names a
-  class: `f` of that class (service-locator style `GetProxy(X):f()`).
+  class: `f` of that class (service-locator style `Get(X):f()`).
 
 Global functions, global tables and classes known by their global name are
 indexed from product sources only (files whose role is `source`, so test and
@@ -93,7 +93,7 @@ that match no file (standard libraries, C modules, engine bindings) count as
     "extensions": [".lua", ".lua.txt", ".lua.bytes"],
     "generated": ["**/Gen/**"],
     "classFunctions": ["class"],
-    "factories": ["ed.Mvc.GetProxy"]
+    "factories": ["app.Services.Get"]
   }
 }
 ```

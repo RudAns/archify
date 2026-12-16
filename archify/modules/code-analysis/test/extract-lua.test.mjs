@@ -205,18 +205,18 @@ test('lua: calls bind same-file, table, self and required-module functions', asy
 test('lua: class() inheritance, global functions and tables, factories, builtins and nearest local', t => {
   const root = fixture(t, {
     'Src/Framework/Functions.lua': 'function class(name, super) return {} end\nfunction handler(obj, fn) end\ned = ed or {}\nfunction ed.log(msg) end\n',
-    'Src/Framework/Mvc.lua': 'ed.Mvc = {}\nfunction ed.Mvc.GetProxy(cls) end\n',
+    'Src/Framework/Services.lua': 'app.Services = {}\nfunction app.Services.Get(cls) end\n',
     'Src/UI/BaseView.lua': 'local BaseView = class("ed.BaseView")\nfunction BaseView:AddEvent(e) end\nfunction BaseView:Close() end\nreturn BaseView\n',
-    'Src/League/GiftProxy.lua': 'local GiftProxy = class("Game.League.GiftProxy")\nfunction GiftProxy:SendList() end\nreturn GiftProxy\n',
+    'Src/Shop/CartService.lua': 'local CartService = class("Game.Shop.CartService")\nfunction CartService:SendList() end\nreturn CartService\n',
     'Src/UI/ShopView.lua': [
-      'local BaseView = Drequire("Src.UI.BaseView")',
+      'local BaseView = import("Src.UI.BaseView")',
       'local ShopView = class("ShopView", BaseView)',
       'function ShopView:OnOpen()',
       '  self:AddEvent("x")',
       '  self:Refresh()',
       '  ed.log("open")',
       '  handler(self, self.Close)',
-      '  ed.Mvc.GetProxy(Game.League.GiftProxy):SendList()',
+      '  app.Services.Get(Game.Shop.CartService):SendList()',
       '  table.insert({}, 1)',
       '  local function fill() end',
       '  fill()',
@@ -230,11 +230,11 @@ test('lua: class() inheritance, global functions and tables, factories, builtins
       'return ShopView',
     ].join('\n'),
   });
-  const facts = capture(root, { lua: { loaders: ['require', 'Drequire'], factories: ['ed.Mvc.GetProxy'] } });
+  const facts = capture(root, { lua: { loaders: ['require', 'import'], factories: ['app.Services.Get'] } });
   const rows = facts.calls.filter(c => c.file === 'Src/UI/ShopView.lua').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : `${c.target.file.split('/').pop()}:${c.target.name}@${c.target.line}`]);
   assert.deepEqual(rows, [
     [1, 'lua-builtin'], [2, 'Functions.lua:class@1'], [4, 'BaseView.lua:AddEvent@2'], [5, 'ShopView.lua:Refresh@13'], [6, 'Functions.lua:log@4'],
-    [7, 'Functions.lua:handler@2'], [8, 'Mvc.lua:GetProxy@2'], [8, 'GiftProxy.lua:SendList@2'], [9, 'lua-builtin'], [11, 'ShopView.lua:fill@10'],
+    [7, 'Functions.lua:handler@2'], [8, 'Services.lua:Get@2'], [8, 'CartService.lua:SendList@2'], [9, 'lua-builtin'], [11, 'ShopView.lua:fill@10'],
     [16, 'ShopView.lua:fill@15'], [17, 'BaseView.lua:Close@3'],
   ]);
 });
