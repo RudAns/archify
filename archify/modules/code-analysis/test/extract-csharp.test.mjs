@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { loadConfig, extractFacts, buildGraph, evaluateGraph } from '../lib/analysis.mjs';
 import { selectAdapter } from '../extract/index.mjs';
 import { lex } from '../extract/csharp/lex.mjs';
@@ -180,7 +181,7 @@ test('csharp: standalone export writes schema-checked raw facts', async t => {
   const { spawnSync } = await import('node:child_process');
   const root = fixture(t, { 'A.cs': 'class A { B b; }', 'B.cs': 'class B {}' });
   const out = path.join(root, 'facts.json');
-  const result = spawnSync(process.execPath, [new URL('../bin/csharp-facts.mjs', import.meta.url).pathname, root, '--out', out], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/csharp-facts.mjs', import.meta.url)), root, '--out', out], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const facts = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.equal(facts.repository.language, 'csharp');
