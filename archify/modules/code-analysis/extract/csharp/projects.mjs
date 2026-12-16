@@ -122,10 +122,15 @@ function unityScope(metadata, files, sources) {
   }
   // Unity never compiles these references, whatever the asmdef files say:
   // an .asmdef assembly cannot reference the predefined Assembly-CSharp*
-  // assemblies, and runtime code cannot reference editor-only code.
+  // assemblies, and runtime code cannot reference editor-only code. An
+  // .asmdef under Assets/ is reachable only through a declared reference: the
+  // project's own asmdef files are all captured. Package assemblies may still
+  // be reached through references this index cannot see (GUIDs of packages in
+  // Library/PackageCache), so those remain a reported cross-assembly fallback.
   const predefinedNames = new Set(predefined.map(a => a.name));
   const editor = new Set([...[...asmdefs.values()].filter(a => a.editorOnly).map(a => a.name), 'Assembly-CSharp-Editor', 'Assembly-CSharp-Editor-firstpass']);
-  const reachable = (from, to) => !(predefinedNames.has(to) && to !== '(package without asmdef)') && !(editor.has(to) && !editor.has(from));
+  const projectAsmdefs = new Set([...asmdefs].filter(([file]) => file.startsWith('Assets/')).map(([, a]) => a.name));
+  const reachable = (from, to) => !(predefinedNames.has(to) && to !== '(package without asmdef)') && !(editor.has(to) && !editor.has(from)) && !projectAsmdefs.has(to);
   return finish('unity', assemblies, assignment, diagnostics, false, reachable);
 }
 

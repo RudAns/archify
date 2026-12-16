@@ -74,8 +74,12 @@ example `Mathf` with `using UnityEngine;`). References inside `#if` blocks are
 counted in each row's `conditional` and in `crossAssemblyConditionalCount`.
 Their import records carry `conditional: true`. In a Unity project a fallback
 never targets a reference Unity cannot compile: an `.asmdef` assembly never
-binds into the predefined `Assembly-CSharp*` assemblies, and runtime code never
-binds into editor-only code (not even under `#if UNITY_EDITOR`).
+binds into the predefined `Assembly-CSharp*` assemblies, runtime code never
+binds into editor-only code (not even under `#if UNITY_EDITOR`), and an
+`.asmdef` under `Assets/` is reached only through a declared reference. Package
+assemblies may still be reached through references the index cannot resolve
+(for example `GUID:` references to packages in `Library/PackageCache`), so
+those stay a reported fallback.
 
 `bin/`, `obj/`, `.vs/` and Unity's `Library/`, `Temp/`, `Logs/` and
 `UserSettings/` are never analyzed, nor folders Unity ignores: hidden folders

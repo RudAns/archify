@@ -23,8 +23,11 @@ pass `--language lua` or `--language csharp`.
   argument is a string literal, in any call form (`require "a.b"`,
   `require("a.b")`, `require 'a'`), plus `dofile`/`loadfile` with a literal
   path. A load inside an `if`/loop at file level is marked `conditional`.
+  A load inside a function body is `lazy`: it runs when the function is
+  called, so it does not take part in error-level (load-time) import cycles.
   Method calls such as `obj:require(...)` are not loads. A loader called with a
-  computed name counts as `unresolved.opaque`.
+  computed name, or with a literal prefix such as `"Src/"`, counts as
+  `unresolved.opaque` and is recorded with the specifier `<computed>`.
 - **Functions**: named, local, method (`M:f`), assigned (`M.f = function`) and
   table-field functions, with `endLine`, complexity and nesting.
 

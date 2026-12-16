@@ -93,9 +93,10 @@ export function extract(root, config) {
   for (const unit of units) {
     const seen = new Set();
     for (const load of unit.loads) {
-      if (load.kind === 'dynamic') { unresolved.opaque += 1; continue; }
+      const flags = { ...(load.conditional ? { conditional: true } : {}), ...(load.lazy ? { lazy: true } : {}) };
+      if (load.kind === 'dynamic') { unresolved.opaque += 1; imports.push({ from: unit.file, specifier: '<computed>', kind: 'dynamic', line: load.line, resolved: false, ...flags }); continue; }
       const { files: targets, via } = candidatesFor(load.specifier, load.kind === 'file');
-      const base = { from: unit.file, specifier: load.specifier, kind: 'require', line: load.line, ...(load.conditional ? { conditional: true } : {}) };
+      const base = { from: unit.file, specifier: load.specifier, kind: 'require', line: load.line, ...flags };
       if (targets.length === 1) {
         viaCounts[via] += 1;
         if (targets[0] !== unit.file && !seen.has(targets[0])) { seen.add(targets[0]); imports.push({ ...base, to: targets[0], resolved: true }); }
@@ -122,7 +123,8 @@ export function extract(root, config) {
       ambiguousModules: [...ambiguous.values()].sort((a, b) => b.count - a.count || a.specifier.localeCompare(b.specifier)).slice(0, 100),
       legacyEncodingFiles: legacyEncoding.slice(0, 200), legacyEncodingFileCount: legacyEncoding.length,
       limitations: [
-        'Only calls of the configured loaders (default require) with a literal string, plus dofile/loadfile with a literal path, are dependencies. Computed specifiers count as opaque.',
+        'Only calls of the configured loaders (default require) with a literal string, plus dofile/loadfile with a literal path, are dependencies. Computed specifiers, including a literal prefix joined with .., count as opaque.',
+        'A load inside a function body is lazy: it runs when the function is called, so it does not take part in load-time (error) import cycles.',
         'A module name maps to a file the way package.path usually does ("a.b.c" -> a/b/c.lua or a/b/c/init.lua) under lua.roots, otherwise by unique path suffix (shortest wins), then case-insensitively. Custom loaders can map names differently.',
         'Global variables, C#/Lua bindings (xLua, toLua, slua) and runtime module tables are not tracked; CS.* and generated wrappers are not dependencies.',
         'Function complexity: 1 plus each if/elseif/while/for/repeat/and/or; nesting counts control blocks.',

@@ -24,12 +24,15 @@ export function scanFile(text, loaders = ['require']) {
       // require "a.b" / require("a.b") / require 'a' and configured loaders
       if (loaderSet.has(t.value) && !isP(k - 1, '.') && !isP(k - 1, ':')) {
         const literal = at(k + 1)?.type === 'string' ? at(k + 1) : isP(k + 1, '(') && at(k + 2)?.type === 'string' && (isP(k + 3, ')') || isP(k + 3, ',')) ? at(k + 2) : null;
-        if (literal) loads.push({ kind: 'require', loader: t.value, specifier: literal.value, line: t.line, conditional: depth > 0 && blocks.some(b => b.kind !== 'function' && b.kind !== 'do') });
-        else if (isP(k + 1, '(') || at(k + 1)?.type === 'string') loads.push({ kind: 'dynamic', loader: t.value, specifier: null, line: t.line });
+        // A name that is only a prefix ("Binary/" .. x) is computed, not a module.
+        const complete = literal && /[^./\\\s]$/.test(literal.value);
+        if (complete) loads.push({ kind: 'require', loader: t.value, specifier: literal.value, line: t.line, conditional: depth > 0 && blocks.some(b => b.kind !== 'function' && b.kind !== 'do'),
+          lazy: stack.length > 0 });
+        else if (isP(k + 1, '(') || at(k + 1)?.type === 'string') loads.push({ kind: 'dynamic', loader: t.value, specifier: null, line: t.line, lazy: stack.length > 0 });
       }
       if (t.value === 'dofile' || t.value === 'loadfile') {
         const literal = isP(k + 1, '(') && at(k + 2)?.type === 'string' ? at(k + 2) : at(k + 1)?.type === 'string' ? at(k + 1) : null;
-        if (literal) loads.push({ kind: 'file', loader: t.value, specifier: literal.value, line: t.line });
+        if (literal) loads.push({ kind: 'file', loader: t.value, specifier: literal.value, line: t.line, lazy: stack.length > 0 });
       }
       if (t.value === 'function') {
         // name: function a.b:c(  |  local function f(  |  x = function(

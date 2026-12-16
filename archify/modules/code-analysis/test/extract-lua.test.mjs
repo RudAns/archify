@@ -44,11 +44,15 @@ test('lua: scanner records loader forms, dynamic and conditional loads', () => {
     'local E = obj:require("not.a.load")',
     'if DEBUG then local F = require "dbg" end',
     'dofile("tools/setup.lua")',
+    'local G = require("Binary/" .. name)',
+    'local H = require "Binary/"',
+    'function M.lazy() local I = require "late" end',
   ].join('\n'), ['require', 'import']);
   assert.deepEqual(errors, []);
-  assert.deepEqual(loads.map(l => [l.kind, l.specifier, l.line, !!l.conditional]), [
-    ['require', 'a', 1, false], ['require', 'b.c', 2, false], ['require', 'ui.panel', 3, false],
-    ['dynamic', null, 4, false], ['require', 'dbg', 6, true], ['file', 'tools/setup.lua', 7, false],
+  assert.deepEqual(loads.map(l => [l.kind, l.specifier, l.line, !!l.conditional, !!l.lazy]), [
+    ['require', 'a', 1, false, false], ['require', 'b.c', 2, false, false], ['require', 'ui.panel', 3, false, false],
+    ['dynamic', null, 4, false, false], ['require', 'dbg', 6, true, false], ['file', 'tools/setup.lua', 7, false, false],
+    ['dynamic', null, 8, false, false], ['dynamic', null, 9, false, false], ['require', 'late', 10, false, true],
   ]);
 });
 
@@ -143,4 +147,17 @@ test('lua: facts build a graph and feed the complexity rule', t => {
   const complex = findings.diagnostics.filter(f => f.code === 'complexity/function');
   assert.equal(complex.length, 1);
   assert.match(JSON.stringify(complex[0]), /M\.big/);
+});
+
+test('lua: computed loads are recorded, and loads inside functions do not form error cycles', t => {
+  const root = fixture(t, {
+    'src/a.lua': 'local b = require "b"\nlocal x = require("gen." .. name)\nreturn {}',
+    'src/b.lua': 'local M = {}\nfunction M.later() return require "a" end\nreturn M',
+  });
+  const facts = capture(root);
+  assert.equal(facts.unresolved.opaque, 1);
+  assert.ok(facts.imports.some(i => i.specifier === '<computed>' && !i.resolved));
+  assert.ok(facts.imports.find(i => i.from === 'src/b.lua' && i.resolved).lazy);
+  const findings = evaluateGraph(buildGraph(facts, loadConfig()), loadConfig(), facts);
+  assert.ok(!findings.diagnostics.some(f => f.code === 'coupling/import-cycle' && f.severity === 'error'), JSON.stringify(findings.diagnostics.filter(f => /cycle/.test(f.code))));
 });

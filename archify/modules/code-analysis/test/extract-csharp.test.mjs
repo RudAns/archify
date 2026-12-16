@@ -117,8 +117,8 @@ test('csharp: Unity layout uses asmdef, GUID references and predefined assemblie
     'Assets/Scripts/Loose/Editor/BootEditor.cs': 'class BootEditor { Boot b; }\n',
     'Packages/com.acme.tools/Runtime/Tools.asmdef': '{ "name": "Acme.Tools", "autoReferenced": false }',
     'Packages/com.acme.tools/Runtime/Tool.cs': 'namespace Acme.Tools { class Tool { } }\n',
-    'Assets/Scripts/Framework/Editor/FwEditor.asmdef': '{ "name": "Framework.Editor", "includePlatforms": ["Editor"] }',
-    'Assets/Scripts/Framework/Editor/TimerInspector.cs': 'namespace Fw.EditorTools { class TimerInspector { Timer t; } }\n',
+    'Assets/Scripts/Framework/Editor/FwEditor.asmdef': '{ "name": "Framework.Editor", "references": ["Framework"], "includePlatforms": ["Editor"] }',
+    'Assets/Scripts/Framework/Editor/TimerInspector.cs': 'namespace Fw.EditorTools { class TimerInspector { Timer t; Acme.Tools.Tool x; } }\n',
   });
   const facts = capture(root);
   assert.ok(!facts.files.some(f => f.path.startsWith('Library/')));
@@ -136,14 +136,16 @@ test('csharp: Unity layout uses asmdef, GUID references and predefined assemblie
   assert.equal(byName['Framework.Editor'].files, 1);
   assert.deepEqual(edges(facts), [
     'Assets/Scripts/Framework/Editor/TimerInspector.cs -> Assets/Scripts/Framework/Timer.cs (Fw.Timer)',
+    'Assets/Scripts/Framework/Editor/TimerInspector.cs -> Packages/com.acme.tools/Runtime/Tool.cs (Acme.Tools.Tool)',
     'Assets/Scripts/Game/Player.cs -> Assets/Scripts/Framework/Timer.cs (Fw.Timer)',
     'Assets/Scripts/Loose/Boot.cs -> Assets/Plugins/Json/Json.cs (Json)',
     'Assets/Scripts/Loose/Boot.cs -> Assets/Scripts/Framework/Timer.cs (Fw.Timer)',
     'Assets/Scripts/Loose/Boot.cs -> Assets/Scripts/Game/Player.cs (Player)',
     'Assets/Scripts/Loose/Editor/BootEditor.cs -> Assets/Scripts/Loose/Boot.cs (Boot)',
   ]);
-  // Framework.Editor declares no reference to Framework: kept and reported.
-  assert.deepEqual(scope.crossAssemblyReferences.map(r => [r.fromAssembly, r.specifier]), [['Framework.Editor', 'Fw.Timer']]);
+  // Framework.Editor declares no reference to the package assembly (it may be
+  // reached through a reference this index cannot see): kept and reported.
+  assert.deepEqual(scope.crossAssemblyReferences.map(r => [r.fromAssembly, r.specifier]), [['Framework.Editor', 'Acme.Tools.Tool']]);
   evaluateGraph(buildGraph(facts, loadConfig()), loadConfig(), facts);
 });
 
@@ -298,7 +300,10 @@ test('csharp: field-test regressions 2 (Samples~ copies, member names, impossibl
     'Packages/com.y.build/Runtime/Build.asmdef': asmdef('Y.Build'),
     'Packages/com.y.build/Runtime/Entry.cs': 'namespace Y { public class Entry { public int Asset; public string Error = ""; public Entry Self { get; } void M(Entry Asset) {} } }',
     // An asmdef cannot see Assembly-CSharp, nor runtime code editor code.
-    'Packages/com.y.build/Runtime/Uses.cs': 'namespace Y { class Uses { Game g; Menu m; } }',
+    'Packages/com.y.build/Runtime/Uses.cs': 'namespace Y { class Uses { Game g; Menu m; Sdk.Bridge b; } }',
+    // A project asmdef is reachable only through a declared reference.
+    'Assets/Sdk/Sdk.asmdef': asmdef('Sdk'),
+    'Assets/Sdk/Bridge.cs': 'namespace Sdk { public class Bridge {} }',
   });
   const facts = capture(root);
   assert.ok(!facts.files.some(f => f.path.includes('Samples~')));
