@@ -40,8 +40,9 @@ matches:
 
 - `f()`: the nearest local function of an enclosing function declared before
   the call, else a function `f` defined at file level in the same file, else
-  a unique global function `f` defined in another file (never when `f` is a
-  local or parameter anywhere in the calling file);
+  a unique global function `f` defined in another file (not when a local or
+  parameter `f` declared earlier in the enclosing functions or file is in
+  scope; `local f = f` and `local f = _G.f` keep the global);
 - `T.f()` / `T:f()`: `T.f` or `T:f` on a table or class of the same file, a
   required module's returned table, or a class or global table known by its
   global name (`app.Services.Get`), then up its `class()` base chain;
@@ -55,8 +56,10 @@ indexed from product sources only (files whose role is `source`, so test and
 generated files that stub globals are ignored). Besides `roles.test`, Lua files
 named `test_*`, `*_test`, `*_spec`, `*_regression` or `*Test`/`*Tests`, and
 files under `spec/` folders, are tests unless a product file loads them. EmmyLua API stubs
-(files with `---@class` annotations whose functions all have empty bodies, as
-generated for C# bindings) are `generated`. When `lua.roots` is set, only
+are `generated`: `---@meta` files, and files with `---@class` annotations whose
+functions all have empty bodies when the file name ends in `Wrap` or the file
+lies in an `API`, `EmmyLua`, `annotations`, `stubs`, `meta` or `types` folder.
+Other stub folders can be listed in `lua.generated`. When `lua.roots` is set, only
 definitions inside the roots are candidates. Functions written as table fields
 (`{ handler = function() end }`) are not globals. A file-level local exported under a
 global name (`_G.X = f`, `_G["X"] = f`, `rawset(_G, "X", f)`, `app.Mvc = Mvc`)

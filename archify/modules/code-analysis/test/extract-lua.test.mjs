@@ -322,11 +322,15 @@ test('lua: EmmyLua API stubs are generated and do not capture global calls', t =
     'Src/API/NativeUtilWrap.lua': '---@class Native.Util\nlocal m = {}\n---@param x number\nfunction m.Shake(x) end\nm.Reset = function() end\nNative = Native or {}\nNative.Util = m\nreturn m\n',
     'Src/Real.lua': '---@class Real\nlocal R = {}\nfunction R.Go() end\nfunction R.Run() R.Go() end\nreturn R\n',
     'Src/Use.lua': 'Native.Util.Shake(1)\n',
+    'Src/UI/EmptyCell.lua': '---@class EmptyCell\nlocal C = {}\nfunction C:Refresh() end\nreturn C\n',
+    'Src/Defs/engine.lua': '---@meta\nfunction Engine_Log(msg) end\n',
   });
   const facts = capture(root, { lua: { roots: ['Src'] } });
   const roles = Object.fromEntries(facts.files.map(f => [f.path, f.role]));
   assert.equal(roles['Src/API/NativeUtilWrap.lua'], 'generated');
   assert.equal(roles['Src/Real.lua'], 'source');
+  assert.equal(roles['Src/UI/EmptyCell.lua'], 'source');
+  assert.equal(roles['Src/Defs/engine.lua'], 'generated');
   assert.equal(facts.calls.find(c => c.file === 'Src/Use.lua').resolution, 'unresolved');
 });
 
@@ -340,5 +344,25 @@ test('lua: bare calls to a local or parameter never bind to another file\'s glob
   assert.deepEqual(rows, [
     ['src/jit/profile.lua', 4, 'no-local-function-binding'], ['src/jit/profile.lua', 5, 'no-local-function-binding'],
     ['src/jit/profile.lua', 7, 'no-local-function-binding'], ['src/other.lua', 1, 'src/proto/text.lua'],
+  ]);
+});
+
+test('lua: locals shadow globals only in their own function and after their declaration; local X = X keeps the global', t => {
+  const root = fixture(t, {
+    'src/fw.lua': 'function class(name) end\nfunction handler(obj, fn) end\nfunction _T(key) end\n',
+    'src/pool.lua': [
+      'local Pool = class("Pool")',
+      'function Pool:Ctor(class) self.c = class end',
+      'function Pool:A() handler(self, 1) end',
+      'function Pool:B(handler) handler() end',
+      'function Pool:C() handler(self, 2) end',
+      'return Pool',
+    ].join('\n'),
+    'src/bond.lua': 'local _T = _T\nlocal g = _G.handler\nlocal handler = _G.handler\nfunction f() _T("a") handler(1) g() end\n',
+  });
+  const rows = capture(root).calls.filter(c => c.file !== 'src/fw.lua').map(c => [c.file, c.line, c.resolution === 'unresolved' ? c.reason : c.target.name]);
+  assert.deepEqual(rows, [
+    ['src/bond.lua', 4, '_T'], ['src/bond.lua', 4, 'handler'], ['src/bond.lua', 4, 'no-local-function-binding'],
+    ['src/pool.lua', 1, 'class'], ['src/pool.lua', 3, 'handler'], ['src/pool.lua', 4, 'no-local-function-binding'], ['src/pool.lua', 5, 'handler'],
   ]);
 });

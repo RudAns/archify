@@ -27,7 +27,7 @@ Peak RSS is for the whole `extractFacts` process.
 | Jellyfin | C# | dotnet | 2,295 | 0 | 44 | 7.8 s | 670 MB | 100,969 | 12.1 % | 24.0 % |
 | BoatAttack | C# | unity | 89 | 0 | 8 | 0.5 s | 219 MB | 1,978 | 22.3 % | 22.3 % |
 | tolua | C# | loose¹ | 127 | 0 | 1 | 0.8 s | 248 MB | 10,523 | 63.8 % | 63.8 % |
-| tolua | Lua | – | 109 | 0 | – | 0.6 s | 233 MB | 6,314 | 18.1 % (21.6 %²) | 18.1 % |
+| tolua | Lua | – | 109 | 0 | – | 0.6 s | 233 MB | 6,314 | 18.2 % (21.6 %²) | 18.2 % |
 | Kong | Lua | – | 1,310 | 0 | – | 3.5 s | 572 MB | 97,864 | 10.5 % (12.9 %²) | 19.1 % (27.5 %²) |
 | Private Unity client | C# | unity | 9,420 | 0 | – | 47 s³ | – | 502,809 | 41.0 % | – |
 | Private Unity client | Lua | – | – | 0 | – | 57 s³ | – | 310,140 | 45.2 % | – |
@@ -49,7 +49,9 @@ call position equals the target's name: 0 mismatches in all six runs. In additio
 8 random bindings per run and 12 random cross-file Lua bindings were read by hand.
 One defect was found and fixed before these numbers were taken: in tolua, a bare
 call to a function-local alias (`local format = string.format`) bound to an
-unrelated global `format` in another file (`aff85d2`). All other sampled bindings
+unrelated global `format` in another file (`aff85d2`; scoped to the enclosing
+functions afterwards, so `local f = f` caches keep binding). The tolua Lua row
+reflects that final rule. All other sampled bindings
 were correct. On the private project, about 150 bindings were checked by hand over
 several rounds; the wrong-target classes found there (test stubs, member names
 taken as types, duplicate package samples) are fixed and covered by tests.

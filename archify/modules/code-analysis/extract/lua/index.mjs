@@ -12,7 +12,7 @@ import { lineIndex } from '../shared/positions.mjs';
 import { createHash } from 'node:crypto';
 
 export const id = 'lua';
-export const REVISION = 5;
+export const REVISION = 6;
 export const PARSER = 'archify-lua-scanner@1';
 const DEFAULT_EXTENSIONS = ['.lua', '.lua.txt', '.lua.bytes'];
 // Unity ignores hidden folders, folders ending in ~ (package Samples~) and cvs folders.
@@ -21,6 +21,7 @@ const EXCLUDES = ['Library/**', 'Temp/**', 'Logs/**', '**/bin/**', '**/obj/**', 
 // offline tests), on top of config.roles.test.
 const LUA_TEST_NAME = /(?:^test_|_test$|_spec$|_regression$|[a-z0-9]Tests?$)/;
 const NAMED_TEST = Symbol('named-test');
+const STUB_PLACE = /Wrap$|(?:^|\/)(?:api|emmylua|annotations?|stubs?|meta|types)\//i;
 const LUA_TEST_DIR = /(?:^|\/)(?:spec|specs)\//;
 export const isLuaTest = (file, extensions = DEFAULT_EXTENSIONS) => {
   const ext = extensions.filter(e => file.endsWith(e)).sort((a, b) => b.length - a.length)[0] || '';
@@ -68,10 +69,12 @@ export function extract(root, config) {
     if (/^\x1bLua|^\x1bLJ/.test(sourceText)) { parse_errors.push({ path: file, message: 'Precompiled Lua bytecode; not analyzed.' }); continue; }
     const scanned = scanFile(sourceText, loaders, options.classFunctions || ['class']);
     if (scanned.errors.length) { parse_errors.push({ path: file, message: scanned.errors.map(e => `line ${e.line}: ${e.message}`).join(' ').slice(0, 600) }); continue; }
-    // EmmyLua API stubs (---@class plus empty function bodies, as generated
-    // for C# bindings) describe functions implemented elsewhere: generated.
-    if (files.at(-1).role === 'source' && /^\s*---@class\b/m.test(sourceText) && scanned.functions.length
-      && scanned.functions.every(fn => fn._end !== undefined && /^function\b[^(]*\([^)]*\)\s*end$/.test(sourceText.slice(fn._start, fn._end)))) files.at(-1).role = 'generated';
+    // EmmyLua/LuaLS API stubs describe functions implemented elsewhere (C#
+    // bindings): a ---@meta file, or ---@class annotations with only empty
+    // function bodies in a *Wrap file or an API/stub folder. Small product
+    // classes with empty methods are not stubs.
+    if (files.at(-1).role === 'source' && (/^\s*---@meta\b/m.test(sourceText) || (STUB_PLACE.test(file.replace(/\.lua(?:\.txt|\.bytes)?$/, '')) && /^\s*---@class\b/m.test(sourceText)
+      && scanned.functions.length && scanned.functions.every(fn => fn._end !== undefined && /^function\b[^(]*\([^)]*\)\s*end$/.test(sourceText.slice(fn._start, fn._end)))))) files.at(-1).role = 'generated';
     units.push({ file, text: sourceText, ...scanned });
   }
 
@@ -274,9 +277,9 @@ function bindLuaCalls(units, { loaders, factories, roots, roleOf, prefer }) {
             if (hit.length) { const before = hit.filter(fn => fn.line <= base.line); candidates = before.length ? [before.reduce((a, b) => (b.line > a.line ? b : a))] : hit; break; }
           }
           candidates ??= named(unit.file, [last]).filter(fn => !fn.tableField);
-          // A name declared local in this file (local format = string.format) is not a global.
-          if (!candidates.length && !unit.anyLocals.has(last)) candidates = preferred(globals.get(last) || []);
-          if (!candidates.length && !unit.anyLocals.has(last)) { const alias = aliasOf(last); if (alias) candidates = named(alias.file, [alias.target]); }
+          // A local or parameter in scope (local format = string.format) is not a global.
+          if (!candidates.length && !call.shadowed) candidates = preferred(globals.get(last) || []);
+          if (!candidates.length && !call.shadowed) { const alias = aliasOf(last); if (alias) candidates = named(alias.file, [alias.target]); }
         }
       } else if (call.receiver === 'qualified') {
         if (table === 'self') {
