@@ -258,7 +258,9 @@
       tick: R * 0.04, spike0: R * 1.06, spikeMax: R * 0.36, arc: R * 1.48, label: R * 1.53,
       focusWeights: M.map(function (m, mi) { return mi === selected ? 1 : 0; }) };
     geometryKey = key;
-    if (old && old.w === w && old.h === h && old.dpr === dpr && !motion.matches) {
+    // A large graph repaints too slowly to animate the expansion frame by frame;
+    // it snaps to the new layout and the selection still cross-fades in.
+    if (old && old.w === w && old.h === h && old.dpr === dpr && !motion.matches && !HEAVY) {
       geometryFrom = old; anim.focus = performance.now();
     } else { geometryFrom = null; geo = geometryTarget; anim.focus = 0; }
   }
@@ -274,14 +276,18 @@
     });
     if (p === 1) { geo = to; geometryFrom = null; anim.focus = 0; }
   }
+  // focusRadius runs for every point of a focused module; measure each label once.
+  var labelWidths = [];
+  function labelWidth(mi) {
+    if (!M[mi]) return 0;
+    if (labelWidths[mi] == null) { var measure = canvas.getContext('2d'); measure.font = LABEL_FONT; labelWidths[mi] = measure.measureText(shortLabel(M[mi].label)).width; }
+    return labelWidths[mi];
+  }
   function focusWeight(mi) { return mi == null || !geo.focusWeights ? 0 : geo.focusWeights[mi] || 0; }
   function focusRadius(r, mi) {
     var weight = focusWeight(mi);
     if (!weight) return r;
-    var measure = canvas.getContext('2d');
-    measure.font = LABEL_FONT;
-    var labelWidth = M[mi] ? measure.measureText(shortLabel(M[mi].label)).width : 0;
-    var half = Math.min(geo.w, geo.h) / 2 - labelWidth - 12;
+    var half = Math.min(geo.w, geo.h) / 2 - labelWidth(mi) - 12;
     return r + Math.max(0, Math.min(geo.R * 0.16, half - r)) * weight;
   }
   // One module-wide offset keeps every spike length proportional to its complexity.
@@ -371,6 +377,8 @@
   // when the reader asks for reduced motion.
   var frame = document.createElement('canvas'), previous = document.createElement('canvas');
   var REVEAL_MS = 700, FADE_MS = 300, HOP_MS = 900;
+  // Above this many drawn marks a full repaint takes longer than a frame.
+  var HEAVY = E.length + F.length + FN.length > 20000;
   var anim = { focus: 0, reveal: 0, fade: 0, flow: 0, flowFor: -1, raf: 0, timer: 0 };
   var motion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
   function draw(how, bounds) {
@@ -461,6 +469,34 @@
     }
     ctx.restore();
   }
+  // Thousands of ticks and spikes share a few styles: in a large graph one path
+  // per style instead of one stroke per mark keeps the repaint short.
+  function strokeBatches(ctx) {
+    var batches = new Map();
+    return {
+      add: function (style, alpha, width, p0, p1) {
+        // Small graphs keep one stroke per mark.
+        if (!HEAVY) {
+          ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]);
+          ctx.strokeStyle = style; ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.stroke(); ctx.globalAlpha = 1;
+          return;
+        }
+        var key = style + '|' + alpha + '|' + width, b = batches.get(key);
+        if (!b) { b = { style: style, alpha: alpha, width: width, segs: [] }; batches.set(key, b); }
+        b.segs.push(p0[0], p0[1], p1[0], p1[1]);
+      },
+      flush: function () {
+        // Thin strokes first, so emphasised marks stay on top.
+        Array.from(batches.values()).sort(function (a, b) { return a.width - b.width; }).forEach(function (b) {
+          ctx.beginPath();
+          for (var s = 0; s < b.segs.length; s += 4) { ctx.moveTo(b.segs[s], b.segs[s + 1]); ctx.lineTo(b.segs[s + 2], b.segs[s + 3]); }
+          ctx.strokeStyle = b.style; ctx.globalAlpha = b.alpha; ctx.lineWidth = b.width; ctx.stroke();
+        });
+        ctx.globalAlpha = 1;
+      },
+    };
+  }
+  var edgesByModule = null;
   function paint(ctx) {
     marks = [];
     var t = theme(), dpr = geo.dpr;
@@ -479,8 +515,8 @@
     [0.42, 0.8, 1.0, 1.42].forEach(function (f) { ctx.beginPath(); ctx.arc(geo.cx, geo.cy, geo.R * f, 0, 2 * Math.PI); ctx.stroke(); });
     // dependencies, one path per source module
     var focusM = state.finding === -1 ? state.focusModule : -1;
-    var byModule = M.map(function () { return []; });
-    E.forEach(function (e) { byModule[F[e[0]][1]].push(e); });
+    if (!edgesByModule) { edgesByModule = M.map(function () { return []; }); E.forEach(function (e) { edgesByModule[F[e[0]][1]].push(e); }); }
+    var byModule = edgesByModule;
     ctx.lineCap = 'round';
     var litCount = 0, inCount = 0;
     if (dimmed) E.forEach(function (e) {
@@ -509,12 +545,13 @@
       ctx.strokeStyle = sel.tone; ctx.lineWidth = 2.6; ctx.stroke(); ctx.restore();
     }
     // files
+    var ticks = strokeBatches(ctx);
     F.forEach(function (f, i) {
       var a = geo.ang[i], p0 = pt(a, geo.R, f[1]), p1 = pt(a, geo.R + geo.tick, f[1]), on = !dimmed || inSel(sel, i);
       marks.push({ type: 'file', index: i, p0: p0, p1: p1 });
-      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]);
-      ctx.strokeStyle = sel.files[i] ? sel.tone : hue(f[1], t, on ? 0.95 : 0.2); ctx.lineWidth = sel.files[i] ? 2.4 : 1.3; ctx.stroke();
+      ticks.add(sel.files[i] ? sel.tone : hue(f[1], t, on ? 0.95 : 0.2), 1, sel.files[i] ? 2.4 : 1.3, p0, p1);
     });
+    ticks.flush();
     // A focused module's surface: a mark inside the rim on each file other modules import,
     // longer for more importing modules.
     if (focusM !== -1) Object.keys(surface[focusM].files).forEach(function (k) {
@@ -528,18 +565,16 @@
       ctx.beginPath(); ctx.arc(p[0], p[1], 4, 0, 2 * Math.PI); ctx.strokeStyle = t.text; ctx.lineWidth = 1.6; ctx.stroke();
     });
     // functions as spikes; reported ones carry a dot in their severity colour
-    var dots = [];
+    var dots = [], spikes = strokeBatches(ctx);
     FN.forEach(function (fn, i) {
       var a = fnAngle(i), len = spikeLen(fn[3]), hit = fn[6] !== -1 ? FD[fn[6]] : null;
       var on = !dimmed || inSel(sel, fn[0]) || sel.fns[i];
       var p0 = ptSpike(a, geo.spike0, F[fn[0]][1]), p1 = ptSpike(a, geo.spike0 + len, F[fn[0]][1]);
       marks.push({ type: 'function', index: i, p0: p0, p1: p1 });
-      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]);
-      ctx.strokeStyle = hit ? TONE[hit.severity] || TONE.info : t.muted;
-      ctx.globalAlpha = (hit ? 1 : fn[3] >= 8 ? 0.85 : 0.45) * (on ? 1 : 0.15);
-      ctx.lineWidth = hit ? 1.6 : 0.8; ctx.stroke(); ctx.globalAlpha = 1;
+      spikes.add(hit ? TONE[hit.severity] || TONE.info : t.muted, (hit ? 1 : fn[3] >= 8 ? 0.85 : 0.45) * (on ? 1 : 0.15), hit ? 1.6 : 0.8, p0, p1);
       if (hit && (!hit.accepted || hit.severity === 'error')) dots.push([p1, TONE[hit.severity] || TONE.info, on, sel.fns[i]]);
     });
+    spikes.flush();
     dots.forEach(function (d) {
       ctx.globalAlpha = d[2] ? 1 : 0.2; ctx.beginPath(); ctx.arc(d[0][0], d[0][1], d[3] ? 5 : 3, 0, 2 * Math.PI); ctx.fillStyle = d[1]; ctx.fill();
       if (d[3]) { ctx.lineWidth = 2; ctx.strokeStyle = t.text; ctx.stroke(); }
