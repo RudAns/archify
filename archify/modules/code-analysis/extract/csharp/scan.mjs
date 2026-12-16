@@ -100,7 +100,7 @@ export function scanFile(text) {
       const name = dotted(j);
       if (name.segments.length) {
         const arity = arityAt(name.next);
-        usings.push({ kind, alias, target: name.segments.join('.'), arity: arity.arity, global, line: token.line, scope: currentNamespace() });
+        usings.push({ kind, alias, target: name.segments.join('.'), arity: arity.arity, global, line: token.line, scope: currentNamespace(), conditional: !!token.cond });
         let end = arity.next;
         while (end < tokens.length && !is(end, ';')) end += 1;
         k = end;
@@ -229,7 +229,7 @@ export function scanFile(text) {
     // a single identifier followed by '(' is an invocation, not a type.
     if (name.segments.length === 1 && is(name.next, '(') && !is(k - 1, 'new')) return name.next;
     const arity = arityAt(name.next);
-    references.push({ segments: name.segments, arity: arity.arity, line: at(k).line, absolute,
+    references.push({ segments: name.segments, arity: arity.arity, line: at(k).line, absolute, conditional: !!at(k).cond,
       namespace: currentNamespace(), outer: enclosingTypes() });
     return name.next;
   }

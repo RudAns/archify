@@ -1173,7 +1173,11 @@
             "crossAssemblyReferences",
             "crossAssemblyReferenceCount",
             "diagnostics",
-            "limitations"
+            "limitations",
+            "crossAssemblyConditionalCount",
+            "legacyEncodingFiles",
+            "legacyEncodingFileCount",
+            "outsideProjectFiles"
           ],
           "properties": {
             "language": {
@@ -1260,26 +1264,22 @@
             "crossAssemblyReferences": {
               "type": "array",
               "maxItems": 200,
+              "description": "References that bind only to a type in an assembly the referencing assembly does not reference, aggregated by name and assemblies, most frequent first.",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "from",
                   "specifier",
-                  "line",
                   "fromAssembly",
-                  "toAssemblies"
+                  "toAssemblies",
+                  "count",
+                  "conditional",
+                  "from",
+                  "line"
                 ],
                 "properties": {
-                  "from": {
-                    "$ref": "#/$defs/repoPath"
-                  },
                   "specifier": {
                     "type": "string"
-                  },
-                  "line": {
-                    "type": "integer",
-                    "minimum": 1
                   },
                   "fromAssembly": {
                     "type": [
@@ -1295,6 +1295,23 @@
                         "null"
                       ]
                     }
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "conditional": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Occurrences inside #if blocks (for example UNITY_EDITOR)."
+                  },
+                  "from": {
+                    "$ref": "#/$defs/repoPath",
+                    "description": "First occurrence."
+                  },
+                  "line": {
+                    "type": "integer",
+                    "minimum": 1
                   }
                 }
               }
@@ -1326,6 +1343,57 @@
               "type": "array",
               "items": {
                 "type": "string"
+              }
+            },
+            "crossAssemblyConditionalCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "legacyEncodingFiles": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "$ref": "#/$defs/repoPath"
+              },
+              "description": "Files decoded as GB18030 because they are not valid UTF-8."
+            },
+            "legacyEncodingFileCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "outsideProjectFiles": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "count",
+                "folders"
+              ],
+              "description": "Unity only: C# files outside Assets/ and Packages/, which Unity does not compile; not analyzed.",
+              "properties": {
+                "count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "folders": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "folder",
+                      "count"
+                    ],
+                    "properties": {
+                      "folder": {
+                        "type": "string"
+                      },
+                      "count": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  }
+                }
               }
             }
           }

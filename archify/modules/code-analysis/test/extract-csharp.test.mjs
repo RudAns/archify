@@ -204,3 +204,39 @@ test('csharp: functions and complexity feed the complexity rule', t => {
   assert.equal(complex.length, 1);
   assert.equal(complex[0].severity, 'warning');
 });
+
+test('csharp: field-test regressions (shadowing, outside files, GBK, verbatim quotes, #if, duplicate asmdef)', t => {
+  const gbk = Buffer.concat([Buffer.from('// '), Buffer.from([0xc4, 0xe3, 0xba, 0xc3]), Buffer.from('\nclass Legacy { Helper h; }\n')]);
+  const root = fixture(t, {
+    'ProjectSettings/ProjectVersion.txt': 'm_EditorVersion: 2021.3.0f1\n',
+    // A stand-in Mathf outside Assets/ must not capture UnityEngine.Mathf uses.
+    'docs/Smoke.cs': 'public static class Mathf { }\n',
+    'Tools/Side/Side.csproj': '<Project Sdk="Microsoft.NET.Sdk" />',
+    'Tools/Side/Tool.cs': 'class Tool { }',
+    // An unreferenced assembly's Mathf must not hide UnityEngine's either.
+    'Assets/Fake/Fake.asmdef': '{ "name": "Fake", "autoReferenced": false }',
+    'Assets/Fake/Mathf.cs': 'public static class Mathf { }\n',
+    'Assets/Dup/A/Dup.asmdef': '{ "name": "Dup" }',
+    'Assets/Dup/B/Dup.asmdef': '{ "name": "Dup" }',
+    'Assets/Scripts/Helper.cs': 'public class Helper { }\n',
+    'Assets/Scripts/Mover.cs': 'using UnityEngine;\nclass Mover { float f = Mathf.Abs(1); string s = @"""quoted"""; Helper h;\n#if UNITY_EDITOR\n  Inspector i;\n#endif\n}\n',
+    'Assets/Scripts/Editor/Inspector.cs': 'class Inspector { }\n',
+  });
+  fs.writeFileSync(path.join(root, 'Assets/Scripts/Legacy.cs'), gbk);
+  const facts = capture(root);
+  const scope = facts.languageScope;
+  assert.equal(facts.parse_errors, undefined);
+  assert.ok(!facts.files.some(f => !f.path.startsWith('Assets/')));
+  assert.deepEqual(scope.outsideProjectFiles, { count: 2, folders: [{ folder: 'docs', count: 1 }, { folder: 'Tools', count: 1 }] });
+  assert.deepEqual(scope.legacyEncodingFiles, ['Assets/Scripts/Legacy.cs']);
+  assert.match(facts.files.find(f => f.path === 'Assets/Scripts/Legacy.cs').sourceText, /你好/);
+  assert.deepEqual(edges(facts), [
+    'Assets/Scripts/Legacy.cs -> Assets/Scripts/Helper.cs (Helper)',
+    'Assets/Scripts/Mover.cs -> Assets/Scripts/Editor/Inspector.cs (Inspector)',
+    'Assets/Scripts/Mover.cs -> Assets/Scripts/Helper.cs (Helper)',
+  ]);
+  assert.equal(facts.imports.find(i => i.specifier === 'Inspector').conditional, true);
+  assert.deepEqual(scope.crossAssemblyReferences.map(r => [r.specifier, r.fromAssembly, r.count, r.conditional]), [['Inspector', 'Assembly-CSharp', 1, 1]]);
+  assert.equal(scope.crossAssemblyConditionalCount, 1);
+  assert.ok(scope.diagnostics.some(d => /Duplicate assembly name Dup/.test(d.message)));
+});

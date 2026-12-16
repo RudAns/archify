@@ -7,7 +7,7 @@ import { matcher } from '../shared/glob.mjs';
 import { describeRepository } from '../shared/git.mjs';
 import { fail } from '../shared/diagnostics.mjs';
 import { scanFile } from './scan.mjs';
-import { projectScope, isMetadataFile } from './projects.mjs';
+import { projectScope, isMetadataFile, isUnity, isUnitySource } from './projects.mjs';
 import { resolveReferences } from './resolve.mjs';
 
 export const id = 'csharp';
@@ -40,20 +40,31 @@ export function extract(root, config) {
   const captured = snapshotFiles(root, { ...config, exclude, include: [...csharpInclude(config.include), '**/*.csproj', '**/*.asmdef', '**/*.asmref', '**/*.asmdef.meta', 'ProjectSettings/ProjectVersion.txt'] },
     file => (included(file) && isCSharpSource(file)) || isMetadataFile(file));
   const metadata = new Map([...captured].filter(([file]) => isMetadataFile(file)));
-  const sources = [...captured.keys()].filter(file => included(file) && isCSharpSource(file));
+  const candidates = [...captured.keys()].filter(file => included(file) && isCSharpSource(file));
+  // In a Unity project, scripts outside Assets/ and Packages/ are not compiled
+  // by Unity (tools, side projects, docs); they are counted, not analyzed.
+  const unity = isUnity(metadata, candidates);
+  const sources = unity ? candidates.filter(isUnitySource) : candidates;
+  const outside = unity ? candidates.filter(file => !isUnitySource(file)) : [];
   const scope = projectScope(metadata, sources);
   const generated = matcher([...GENERATED, ...(options.generated || [])]);
   const roles = { ...config.roles, generated: [...(config.roles?.generated || [])] };
 
-  const files = [], units = [], parse_errors = [];
+  const files = [], units = [], parse_errors = [], legacyEncoding = [];
   for (const file of sources) {
     const bytes = captured.get(file);
     let sourceText;
     try {
       sourceText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch {
-      sourceText = bytes.toString('utf8');
-      parse_errors.push({ path: file, message: 'C# source must be UTF-8; this file could not be decoded.' });
+      // Legacy Chinese encodings (GBK/GB2312) are common in Unity projects.
+      try {
+        sourceText = new TextDecoder('gb18030', { fatal: true }).decode(bytes);
+        legacyEncoding.push(file);
+      } catch {
+        sourceText = bytes.toString('utf8');
+        parse_errors.push({ path: file, message: 'C# source is neither UTF-8 nor GB18030; this file could not be decoded.' });
+      }
     }
     const role = classifyRole(file, roles) === 'source' && generated(file) ? 'generated' : classifyRole(file, roles);
     files.push({ path: file, sourceText, loc: lineCount(sourceText), role });
@@ -82,7 +93,11 @@ export function extract(root, config) {
       namespaces: resolved.namespaceCount,
       multiFileTypes: resolved.partialTypes,
       crossAssemblyReferences: resolved.crossAssembly.slice(0, 200),
-      crossAssemblyReferenceCount: resolved.crossAssembly.length,
+      crossAssemblyReferenceCount: resolved.crossCount,
+      crossAssemblyConditionalCount: resolved.crossConditional,
+      legacyEncodingFiles: legacyEncoding.slice(0, 200),
+      legacyEncodingFileCount: legacyEncoding.length,
+      outsideProjectFiles: summarizeFolders(outside),
       diagnostics: scope.summary.diagnostics,
       limitations: [
         'Source-only lexical index: namespaces, type declarations, using directives and dotted names. No semantic binding, overload resolution, inheritance lookup or type inference.',
@@ -90,8 +105,16 @@ export function extract(root, config) {
         'A name binds when exactly one analyzed type matches through enclosing types, enclosing namespaces, then using directives. Names that match no analyzed type (BCL, UnityEngine, NuGet) are not recorded. A member or local with the same name as an analyzed type can still produce an edge.',
         'Functions are methods, constructors, local functions and accessors. Complexity is 1 plus each if/while/for/foreach/case/catch/when, &&, ||, ?: and ??; nesting is brace depth inside the body. Lambdas count toward their enclosing function; operators and explicit interface implementations are not measured.',
         'Reflection, string-based calls (SendMessage, Invoke), interpolation holes, and references from data files (scenes, prefabs, XAML) are not visible.',
+        'A name binds to types in assemblies the referencing assembly can see first; a type in an unreferenced assembly is used only when nothing visible binds, and is then reported in crossAssemblyReferences (aggregated by name, most frequent first). References inside #if blocks are marked conditional.',
+        'In Unity projects only Assets/ and Packages/ are analyzed; other C# files are counted in outsideProjectFiles. Files that are not UTF-8 are decoded as GB18030 when possible and listed in legacyEncodingFiles.',
         'Assemblies come from .csproj XML (no MSBuild evaluation), or Unity .asmdef/.asmref and predefined assemblies. Cross-assembly references without a declared reference are kept and listed in crossAssemblyReferences.',
       ],
     },
   };
+}
+
+function summarizeFolders(files) {
+  const counts = new Map();
+  for (const file of files) { const top = file.includes('/') ? file.slice(0, file.indexOf('/')) : '.'; counts.set(top, (counts.get(top) || 0) + 1); }
+  return { count: files.length, folders: [...counts].map(([folder, count]) => ({ folder, count })).sort((a, b) => b.count - a.count || a.folder.localeCompare(b.folder)).slice(0, 50) };
 }

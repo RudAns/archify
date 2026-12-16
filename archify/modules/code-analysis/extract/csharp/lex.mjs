@@ -18,6 +18,7 @@ export function lex(text) {
   // #if stack entries: true while the current branch is kept.
   const pp = [];
   const skipping = () => pp.some(frame => !frame.keep);
+  const push = token => { if (pp.length) token.cond = true; tokens.push(token); };
   let lineStart = true;
 
   const newline = ch => { if (ch === '\n') line += 1; else if (ch === '\r' && text[i + 1] !== '\n') line += 1; };
@@ -48,11 +49,11 @@ export function lex(text) {
       continue;
     }
     // String and character literals, in all prefix forms.
-    const literal = /^(\$+@?|@\$+|@)?("""|"|')/.exec(text.slice(i, i + 8));
+    const literal = literalAt(i);
     if (literal) {
       const start = i, startLine = line;
-      if (scanLiteral(literal[1] || '', literal[2])) {
-        if (!skipping()) tokens.push({ type: 'literal', value: '', line: startLine, start });
+      if (scanLiteral(literal.prefix, literal.quote)) {
+        if (!skipping()) push({ type: 'literal', value: '', line: startLine, start });
         continue;
       }
       errors.push({ line: startLine, message: 'Unterminated string or character literal.' });
@@ -64,22 +65,33 @@ export function lex(text) {
       const start = i;
       while (i < n && (ID_PART.test(text[i]))) i += 1;
       if (i === start) { i += 1; continue; }
-      if (!skipping()) tokens.push({ type: 'id', value: text.slice(start, i), line, start });
+      if (!skipping()) push({ type: 'id', value: text.slice(start, i), line, start });
       continue;
     }
     if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(text[i + 1] || ''))) {
       while (i < n && /[0-9A-Za-z_.]/.test(text[i]) && !(text[i] === '.' && !/[0-9]/.test(text[i + 1] || ''))) i += 1;
-      if (!skipping()) tokens.push({ type: 'number', value: '', line, start: i });
+      if (!skipping()) push({ type: 'number', value: '', line, start: i });
       continue;
     }
-    if (ch === ':' && text[i + 1] === ':') { if (!skipping()) tokens.push({ type: 'punct', value: '::', line, start: i }); i += 2; continue; }
-    if (ch === '=' && text[i + 1] === '>') { if (!skipping()) tokens.push({ type: 'punct', value: '=>', line, start: i }); i += 2; continue; }
-    if (ch === '?' && text[i + 1] === '.') { if (!skipping()) tokens.push({ type: 'punct', value: '?.', line, start: i }); i += 2; continue; }
-    if (!skipping()) tokens.push({ type: 'punct', value: ch, line, start: i });
+    if (ch === ':' && text[i + 1] === ':') { if (!skipping()) push({ type: 'punct', value: '::', line, start: i }); i += 2; continue; }
+    if (ch === '=' && text[i + 1] === '>') { if (!skipping()) push({ type: 'punct', value: '=>', line, start: i }); i += 2; continue; }
+    if (ch === '?' && text[i + 1] === '.') { if (!skipping()) push({ type: 'punct', value: '?.', line, start: i }); i += 2; continue; }
+    if (!skipping()) push({ type: 'punct', value: ch, line, start: i });
     i += 1;
   }
   if (pp.length) errors.push({ line, message: 'Unterminated #if directive.' });
   return { tokens, errors };
+
+  // Literal prefix and opening quote at position p. Raw (""") strings cannot be
+  // verbatim, so @""" is a verbatim string starting with an escaped quote.
+  function literalAt(p) {
+    const m = /^(\$+@?|@\$+|@)?("""|"|')/.exec(text.slice(p, p + 8));
+    if (!m) return null;
+    const prefix = m[1] || '';
+    const quote = prefix.includes('@') && m[2] === '"""' ? '"' : m[2];
+    if (quote === "'" && prefix) return null;
+    return { prefix, quote };
+  }
 
   // Advances i past one literal starting at i. Returns false when unterminated.
   function scanLiteral(prefix, quote) {
@@ -141,8 +153,8 @@ export function lex(text) {
     let depth = 0;
     while (i < n) {
       const c = text[i];
-      const nested = /^(\$+@?|@\$+|@)?("""|"|')/.exec(text.slice(i, i + 8));
-      if (nested) { if (!scanLiteral(nested[1] || '', nested[2])) return false; continue; }
+      const nested = literalAt(i);
+      if (nested) { if (!scanLiteral(nested.prefix, nested.quote)) return false; continue; }
       if (c === '{') depth += 1;
       else if (c === '}') {
         if (depth === 0) {

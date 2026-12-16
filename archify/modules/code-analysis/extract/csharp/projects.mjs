@@ -12,6 +12,9 @@ import { globToRegExp } from '../shared/glob.mjs';
 export const UNITY_VERSION_FILE = 'ProjectSettings/ProjectVersion.txt';
 export const isProjectFile = file => /\.csproj$/i.test(file);
 export const isAsmFile = file => /\.(?:asmdef|asmref)(?:\.meta)?$/i.test(file);
+// Unity compiles only scripts under Assets/ and Packages/.
+export const isUnitySource = file => file.startsWith('Assets/') || file.startsWith('Packages/');
+export const isUnity = (metadata, sources) => metadata.has(UNITY_VERSION_FILE) && sources.some(isUnitySource);
 export const isMetadataFile = file => isProjectFile(file) || isAsmFile(file) || file === UNITY_VERSION_FILE;
 
 const text = bytes => bytes.toString('utf8').replace(/^﻿/, '');
@@ -21,7 +24,7 @@ const depth = dir => dir === '' ? 0 : dir.split('/').length;
 
 export function projectScope(metadata, sources) {
   const files = [...metadata.keys()];
-  if (metadata.has(UNITY_VERSION_FILE) && sources.some(file => file.startsWith('Assets/') || file.startsWith('Packages/'))) return unityScope(metadata, files, sources);
+  if (isUnity(metadata, sources)) return unityScope(metadata, files, sources.filter(isUnitySource));
   const projects = files.filter(isProjectFile);
   if (projects.length) return dotnetScope(metadata, projects, sources);
   return finish('loose', [{ name: '(default)', file: null, references: [] }], new Map(sources.map(file => [file, '(default)'])), [], false);
@@ -72,6 +75,11 @@ function unityScope(metadata, files, sources) {
       autoReferenced: json.autoReferenced !== false, dir: dirOf(file),
       editorOnly: Array.isArray(json.includePlatforms) && json.includePlatforms.length === 1 && json.includePlatforms[0] === 'Editor' });
   }
+  const seenNames = new Map();
+  for (const [file, a] of asmdefs) {
+    if (seenNames.has(a.name)) diagnostics.push({ file, message: `Duplicate assembly name ${a.name} (also ${seenNames.get(a.name)}); Unity refuses to compile duplicates.` });
+    else seenNames.set(a.name, file);
+  }
   const nameOfRef = ref => {
     const guid = /^GUID:([0-9a-f]+)$/i.exec(ref)?.[1];
     if (guid) { const target = guidOf.get(guid.toLowerCase()); return target && asmdefs.get(target)?.name || null; }
@@ -96,14 +104,14 @@ function unityScope(metadata, files, sources) {
     { name: 'Assembly-CSharp', file: null, references: ['Assembly-CSharp-firstpass', ...autoReferenced] },
     { name: 'Assembly-CSharp-Editor-firstpass', file: null, references: ['Assembly-CSharp-firstpass', ...autoEditor] },
     { name: 'Assembly-CSharp-Editor', file: null, references: ['Assembly-CSharp-firstpass', 'Assembly-CSharp', 'Assembly-CSharp-Editor-firstpass', ...autoEditor] },
-    { name: '(outside Assets)', file: null, references: [] },
+    { name: '(package without asmdef)', file: null, references: [] },
   ];
   const assemblies = [...[...asmdefs].map(([file, a]) => ({ name: a.name, file, references: a.refs.map(nameOfRef).filter(Boolean) })), ...predefined];
   const assignment = new Map();
   for (const file of sources) {
     const root = roots.find(r => within(file, r.dir) && (r.dir.startsWith('Assets') || r.dir.startsWith('Packages')));
     if (root) { assignment.set(file, root.name); continue; }
-    if (!file.startsWith('Assets/')) { assignment.set(file, '(outside Assets)'); continue; }
+    if (!file.startsWith('Assets/')) { assignment.set(file, '(package without asmdef)'); continue; }
     const parts = file.split('/');
     const firstpass = ['Plugins', 'Standard Assets', 'Pro Standard Assets'].includes(parts[1]);
     const editor = parts.slice(1, -1).includes('Editor');

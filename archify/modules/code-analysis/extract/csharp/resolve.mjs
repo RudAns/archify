@@ -5,6 +5,8 @@
 // first), then using directives (file and global) where more than one match is
 // ambiguous. Unresolvable names that are not plausibly in-tree are ignored.
 
+import { KNOWN_EXTERNAL } from './known.mjs';
+
 export function resolveReferences(units, scope) {
   const types = new Map(); // key -> [{ file, assembly, partial }]
   const namespaces = new Set();
@@ -23,42 +25,76 @@ export function resolveReferences(units, scope) {
   }
   const keyOf = (name, arity) => name + (arity ? `\`${arity}` : '');
   const join = (...parts) => parts.filter(Boolean).join('.');
-  const lookup = (full, arity) => types.get(keyOf(full, arity)) || (arity ? null : types.get(`${full}Attribute`)) || null;
+  const lookupAll = (full, arity) => types.get(keyOf(full, arity)) || (arity ? null : types.get(`${full}Attribute`)) || null;
 
   const imports = [];
   const unresolved = { external: 0, outside: 0, unknown: 0, opaque: 0 };
-  const crossAssembly = [];
+  const cross = new Map(); // specifier|from|to -> aggregate
+  let crossCount = 0, crossConditional = 0;
   for (const unit of units) {
+    // Types in assemblies this one does not reference are not in scope: they
+    // must not hide a visible (often external) type of the same name. They are
+    // used only when nothing visible binds, and then reported as cross-assembly.
+    let visibleOnly = true;
+    const lookup = (full, arity) => {
+      const decls = lookupAll(full, arity);
+      if (!decls || !visibleOnly) return decls;
+      const visible = decls.filter(d => scope.canSee(unit.assembly, d.assembly));
+      return visible.length ? visible : null;
+    };
     const usings = [...unit.usings.filter(u => !u.global), ...(globalUsings.get(unit.assembly) || [])];
     const aliases = new Map(usings.filter(u => u.kind === 'alias').map(u => [u.alias, u]));
     const seen = new Set();
-    const record = (specifier, line, decls) => {
+    const record = (specifier, line, decls, conditional) => {
       const visible = decls.filter(d => scope.canSee(unit.assembly, d.assembly));
       const chosen = visible.length ? visible : decls;
-      if (!visible.length) crossAssembly.push({ from: unit.file, specifier, line, fromAssembly: unit.assembly, toAssemblies: [...new Set(decls.map(d => d.assembly))].sort() });
+      if (!visible.length) {
+        crossCount += 1;
+        if (conditional) crossConditional += 1;
+        const toAssemblies = [...new Set(decls.map(d => d.assembly))].sort();
+        const key = `${specifier}\0${unit.assembly}\0${toAssemblies.join(',')}`;
+        const entry = cross.get(key) || { specifier, fromAssembly: unit.assembly, toAssemblies, count: 0, conditional: 0, from: unit.file, line };
+        entry.count += 1;
+        if (conditional) entry.conditional += 1;
+        cross.set(key, entry);
+      }
       for (const file of new Set(chosen.map(d => d.file))) {
         if (file === unit.file || seen.has(`${file}\0${specifier}`)) continue;
         seen.add(`${file}\0${specifier}`);
-        imports.push({ from: unit.file, to: file, specifier, kind: 'static', line, resolved: true });
+        imports.push({ from: unit.file, to: file, specifier, kind: 'static', line, resolved: true, ...(conditional ? { conditional: true } : {}) });
       }
+    };
+    const externalNames = new Set(usings.filter(u => u.kind === 'namespace' && !namespaces.has(u.target)).flatMap(u => [...(KNOWN_EXTERNAL.get(u.target) || [])]));
+    const resolveScoped = ref => {
+      visibleOnly = true;
+      const hit = resolve(ref);
+      if (hit?.decls) return hit;
+      // A well-known type of an imported external namespace is the likely target.
+      if (!ref.absolute && externalNames.has(ref.segments[0])) return hit;
+      visibleOnly = false;
+      const fallback = resolve(ref);
+      visibleOnly = true;
+      return fallback?.decls ? fallback : hit;
     };
     // using directives: a namespace that nothing in the tree declares is external.
     for (const u of unit.usings) {
       const target = u.target;
       if (u.kind === 'namespace') {
-        if (!namespaces.has(target)) { unresolved.external += 1; imports.push({ from: unit.file, specifier: target, kind: 'static', line: u.line, resolved: false }); }
+        if (!namespaces.has(target)) { unresolved.external += 1; imports.push({ from: unit.file, specifier: target, kind: 'static', line: u.line, resolved: false, ...(u.conditional ? { conditional: true } : {}) }); }
         continue;
       }
+      visibleOnly = false;
       const decls = lookup(target, u.arity);
-      if (decls) record(keyOf(target, u.arity), u.line, decls);
+      visibleOnly = true;
+      if (decls) record(keyOf(target, u.arity), u.line, decls, u.conditional);
       else {
         unresolved[rootNamespaces.has(target.split('.')[0]) ? 'unknown' : 'external'] += 1;
         imports.push({ from: unit.file, specifier: target, kind: 'static', line: u.line, resolved: false });
       }
     }
     for (const ref of unit.references) {
-      const result = resolve(ref);
-      if (result?.decls) record(result.key, ref.line, result.decls);
+      const result = resolveScoped(ref);
+      if (result?.decls) record(result.key, ref.line, result.decls, ref.conditional);
       else if (result?.unknown && !seen.has(`?\0${ref.segments.join('.')}`)) {
         seen.add(`?\0${ref.segments.join('.')}`);
         unresolved.unknown += 1;
@@ -115,5 +151,6 @@ export function resolveReferences(units, scope) {
   const partialTypes = [...types].filter(([, decls]) => new Set(decls.map(d => d.file)).size > 1)
     .map(([key, decls]) => ({ type: key, files: [...new Set(decls.map(d => d.file))].sort(), partial: decls.every(d => d.partial) }))
     .sort((a, b) => a.type.localeCompare(b.type));
-  return { imports, unresolved, crossAssembly, partialTypes, typeCount: types.size, namespaceCount: namespaces.size };
+  const crossAssembly = [...cross.values()].sort((a, b) => b.count - a.count || a.specifier.localeCompare(b.specifier) || a.fromAssembly.localeCompare(b.fromAssembly));
+  return { imports, unresolved, crossAssembly, crossCount, crossConditional, partialTypes, typeCount: types.size, namespaceCount: namespaces.size };
 }
