@@ -316,3 +316,63 @@ test('csharp: field-test regressions 2 (Samples~ copies, member names, impossibl
   const cycles = findings.diagnostics.filter(f => f.code === 'coupling/cycle');
   assert.ok(cycles.length >= 1 && cycles.every(f => f.severity === 'warning'), JSON.stringify(cycles.map(c => [c.severity, c.message])));
 });
+
+test('csharp: calls bind bare, this., local-function and qualified static calls by argument count', async t => {
+  const root = fixture(t, {
+    'Util.cs': '﻿namespace G {\r\n  public static class Util {\r\n    public static int Add(int a, int b = 1) => a + b;\r\n    public static int Twice(int a) => a * 2;\r\n    public static int Twice(int a, int b) => a * b;\r\n  }\r\n}\r\n',
+    'Game.cs': [
+      'namespace G {',
+      '  partial class Game {',
+      '    int hp;',
+      '    void Tick() {',
+      '      Heal(1);',
+      '      this.Heal(2);',
+      '      Util.Add(1);',
+      '      Util.Twice(3);',
+      '      Util.Twice(3, 4, 5);',
+      '      int Local(int q) => q;',
+      '      Local(4);',
+      '      enemy.Hit();',
+      '      GetComponent<Body>().Move();',
+      '      Missing();',
+      '      var x = new Game();',
+      '      Shared(1);',
+      '    }',
+      '    void Shared(int a) {}',
+      '    void Shared(int a, int b) {}',
+      '    void Shared(string a) {}',
+      '  }',
+      '}',
+    ].join('\n'),
+    'Game.Heal.cs': 'namespace G { partial class Game { void Heal(int amount) { hp += amount; } } }',
+  });
+  const facts = capture(root);
+  assert.equal(facts.callModel, 'csharp-source-lexical-v1');
+  const rows = facts.calls.filter(c => c.file === 'Game.cs').map(c => [c.line, c.column, c.resolution, c.target ? `${c.target.file}:${c.target.name}@${c.target.line}:${c.target.column}` : c.reason]);
+  assert.deepEqual(rows, [
+    [5, 7, 'csharp-source-method', 'Game.Heal.cs:Heal@1:41'],
+    [6, 12, 'csharp-source-method', 'Game.Heal.cs:Heal@1:41'],
+    [7, 7, 'csharp-source-method', 'Util.cs:Add@3:23'],
+    [8, 7, 'csharp-source-method', 'Util.cs:Twice@4:23'],
+    [9, 7, 'unresolved', 'no-local-function-binding'],
+    [11, 7, 'csharp-source-method', 'Game.cs:Local@10:11'],
+    [12, 7, 'unresolved', 'unsupported-callee'],
+    [13, 7, 'unresolved', 'no-local-function-binding'],
+    [13, 28, 'unresolved', 'unsupported-callee'],
+    [14, 7, 'unresolved', 'no-local-function-binding'],
+    [16, 7, 'unresolved', 'ambiguous-binding'],
+  ]);
+  // Function source ranges match the captured text (BOM and CRLF included).
+  const add = facts.functions.find(f => f.file === 'Util.cs' && f.name === 'Add');
+  const text = facts.files.find(f => f.path === 'Util.cs').sourceText;
+  const lines = text.split(/\r\n?|\n/);
+  assert.equal(lines[add.sourceRange.line - 1].slice(add.sourceRange.column - 1, add.sourceRange.column + 2), 'Add');
+  // The question reader accepts the model and navigates to fresh targets.
+  const { buildQuestion } = await import('../lib/explain.mjs');
+  const calls = buildQuestion({ root, entry: 'Game.cs', facts, question: 'What does Tick call?', symbol: 'Game.Tick' }).calls;
+  assert.equal(calls.coverage, 'available', calls.reason);
+  assert.equal(calls.total, 11);
+  const heal = calls.records.find(r => r.fact.target?.name === 'Heal');
+  assert.equal(heal.targetNavigation.status, 'valid');
+  assert.equal(calls.records.find(r => r.fact.target?.name === 'Add').targetNavigation.status, 'valid');
+});

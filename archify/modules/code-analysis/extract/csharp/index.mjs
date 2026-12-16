@@ -9,9 +9,10 @@ import { fail } from '../shared/diagnostics.mjs';
 import { scanFile } from './scan.mjs';
 import { projectScope, isMetadataFile, isUnity, isUnitySource } from './projects.mjs';
 import { resolveReferences } from './resolve.mjs';
+import { bindCalls, CALL_MODEL } from './calls.mjs';
 
 export const id = 'csharp';
-export const REVISION = 2;
+export const REVISION = 3;
 export const PARSER = 'archify-csharp-scanner@1';
 export const isCSharpSource = file => file.endsWith('.cs');
 // The default include list predates C#; keeping it unchanged keeps existing
@@ -57,7 +58,7 @@ export function extract(root, config) {
     const bytes = captured.get(file);
     let sourceText;
     try {
-      sourceText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      sourceText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     } catch {
       // Legacy Chinese encodings (GBK/GB2312) are common in Unity projects.
       try {
@@ -71,20 +72,23 @@ export function extract(root, config) {
     const role = classifyRole(file, roles) === 'source' && generated(file) ? 'generated' : classifyRole(file, roles);
     files.push({ path: file, sourceText, loc: lineCount(sourceText), role });
     if (parse_errors.at(-1)?.path === file) continue;
-    const scanned = scanFile(sourceText.replace(/^﻿/, ''));
+    // Scanned with any BOM in place (the lexer skips it) so offsets match files[].sourceText.
+    const scanned = scanFile(sourceText);
     if (scanned.errors.length) {
       parse_errors.push({ path: file, message: scanned.errors.map(e => `line ${e.line}: ${e.message}`).join(' ').slice(0, 600) });
       continue;
     }
-    units.push({ file, assembly: scope.assemblyOf(file), ...scanned });
+    units.push({ file, assembly: scope.assemblyOf(file), text: sourceText, ...scanned });
   }
   const resolved = resolveReferences(units, scope);
+  const bound = bindCalls(units);
   return {
     schema_version: 1,
+    callModel: CALL_MODEL,
     repository: { ...describeRepository(root), language: id, adapter: PARSER, adapterRevision: REVISION },
     files, packageMarkers: [...metadata.keys()].filter(file => /\.(?:csproj|asmdef)$/i.test(file)).sort(),
-    imports: resolved.imports, symbols: [], calls: [],
-    functions: units.flatMap(unit => unit.functions.map(fn => ({ file: unit.file, ...fn }))),
+    imports: resolved.imports, symbols: [], calls: bound.calls,
+    functions: bound.functions,
     ...(parse_errors.length ? { parse_errors } : {}),
     unresolved: resolved.unresolved,
     languageScope: {
@@ -102,9 +106,10 @@ export function extract(root, config) {
       outsideProjectFiles: summarizeFolders(outside),
       diagnostics: scope.summary.diagnostics,
       limitations: [
-        'Source-only lexical index: namespaces, type declarations, using directives and dotted names. No semantic binding, overload resolution, inheritance lookup or type inference.',
+        'Source-only lexical index: namespaces, type declarations, using directives and dotted names. No semantic binding, overload resolution by type, inheritance lookup or type inference.',
         'Only the first branch of each #if group is scanned; no define symbols are evaluated.',
         'A name binds when exactly one analyzed type matches through enclosing types, enclosing namespaces, then using directives. Names that match no analyzed type (BCL, UnityEngine, NuGet) are not recorded. A member or local with the same name as an analyzed type can still produce an edge.',
+        'Calls (csharp-source-lexical-v1): every invocation inside a function body is recorded. A target is recorded only for a bare or this. call to a local function or to a method declared in the innermost enclosing type that declares the name, or for T.M() where T binds to one analyzed type with one static M; candidates are filtered by argument count only. Inherited members, extension methods, delegates, interface and virtual dispatch, and calls on values stay unresolved. Field initializers are not scanned.',
         'Functions are methods, constructors, local functions and accessors. Complexity is 1 plus each if/while/for/foreach/case/catch/when, &&, ||, ?: and ??; nesting is brace depth inside the body. Lambdas count toward their enclosing function; operators and explicit interface implementations are not measured.',
         'Reflection, string-based calls (SendMessage, Invoke), interpolation holes, and references from data files (scenes, prefabs, XAML) are not visible.',
         'A name binds to types in assemblies the referencing assembly can see first; a type in an unreferenced assembly is used only when nothing visible binds, and is then reported in crossAssemblyReferences (aggregated by name, most frequent first). References inside #if blocks are marked conditional.',

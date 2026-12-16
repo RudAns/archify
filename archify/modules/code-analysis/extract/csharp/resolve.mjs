@@ -110,6 +110,7 @@ export function resolveReferences(units, scope) {
     }
     for (const ref of unit.references) {
       const result = resolveScoped(ref);
+      ref.bound = result?.decls ? result.key : null;
       if (result?.decls) record(result.key, ref.line, result.decls, ref.conditional);
       else if (result?.unknown && !seen.has(`?\0${ref.segments.join('.')}`)) {
         seen.add(`?\0${ref.segments.join('.')}`);

@@ -25,7 +25,11 @@ export function scanFile(text) {
   const usings = [];
   const references = [];
   const frames = []; // { kind: 'namespace'|'type'|'property'|'function'|'other', name }
-  const functions = []; // { name, qualname, syntaxKind, line, start, end }
+  const functions = []; // { name, qualname, syntaxKind, line, start, end, nameIndex, ownerKey, isStatic, minArity, maxArity }
+  const calls = []; // invocation sites, bound later (see calls.mjs)
+  const declaredNames = new Set(); // member, local and parameter names declared in this file
+  let arrowUntil = -1;
+  let declHeadAt = -1; // token index where the current expression-bodied member ends
   let pendingFunction = null;
   let fileNamespace = null;
   let pending = null; // type or namespace waiting for its body
@@ -80,14 +84,21 @@ export function scanFile(text) {
     if (token.value === '}') { const frame = frames.pop(); if (frame?.kind === 'function') frame.fn.end = k; continue; }
     if (token.type === 'id' && (top()?.kind === 'type' || top()?.kind === 'property' || inFunction()) && !(prev && prev.type === 'punct' && ['.', '?.', '::'].includes(prev.value))) {
       const head = functionHead(k);
+      if (head) declHeadAt = k;
       if (head) {
-        if (head.arrow !== null) { functions.push({ ...head.fn, start: head.arrow, end: expressionEnd(head.arrow) }); }
+        if (head.arrow !== null) { const end = expressionEnd(head.arrow); functions.push({ ...head.fn, start: head.arrow, end }); arrowUntil = Math.max(arrowUntil, end); }
         else pendingFunction = head.fn;
       }
     }
     if (token.value === ';' && pending && pending.kind === 'type') { pending = null; continue; }
     if (token.type !== 'id') continue;
-    if (prev && prev.type === 'punct' && ['.', '?.', '::'].includes(prev.value)) continue;
+    if (prev && prev.type === 'punct' && ['.', '?.', '::'].includes(prev.value)) {
+      // A member invoked on something other than a plain name chain: this.M(),
+      // base.M(), f().M(), a[i].M(). Plain chains are recorded by addReference.
+      const owner = at(k - 2);
+      if (!(owner?.type === 'id' && !['this', 'base'].includes(owner.value))) recordCall(k, k, [token.value], owner?.value === 'this' ? 'this' : owner?.value === 'base' ? 'base' : 'expression', null);
+      continue;
+    }
 
     // using directives (only outside type bodies; `using (` / `using var` are statements)
     const global = token.value === 'global' && is(k + 1, 'using');
@@ -129,7 +140,7 @@ export function scanFile(text) {
       let m = k - 1, partial = false;
       while (m >= 0 && at(m).type === 'id' && MODIFIERS.has(at(m).value)) { if (at(m).value === 'partial') partial = true; m -= 1; }
       declare(nameToken.value, arity.arity, partial, nameToken.line, at(j).value === 'record' ? 'record' : at(j).value, !!nameToken.cond);
-      pending = { kind: 'type', name: nameToken.value, enum: at(j).value === 'enum' };
+      pending = { kind: 'type', name: nameToken.value, enum: at(j).value === 'enum', key: types.at(-1).key };
       k = arity.next - 1;
       continue;
     }
@@ -154,7 +165,7 @@ export function scanFile(text) {
     }
     // Enum member declarations are names, not type references.
     if (top()?.enum && prev && (prev.value === '{' || prev.value === ',')) continue;
-    k = addReference(k) - 1;
+    k = addReference(k, false, declHeadAt === k) - 1;
   }
 
   // True when the name at k starts an attribute: [Name] or [A, Name] where the
@@ -188,6 +199,58 @@ export function scanFile(text) {
     if (!typeBefore) return false;
     return after.type === 'punct' ? [';', '=', '{', ',', '=>', ')'].includes(after.value) : after.value === 'in';
   }
+  function ownerKey() { for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'type') return frames[i].key; return null; }
+  function ownerKeys() { const keys = []; for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'type') keys.push(frames[i].key); return keys; }
+  function enclosingFunctions() { const names = []; for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'function') names.push(frames[i].fn.qualname); return names; }
+  // `static` among the modifiers before a member's return type and name.
+  function hasStatic(k) {
+    for (let j = k - 1; j >= 0 && j > k - 40; j--) {
+      const t = at(j);
+      if (t.type === 'punct' && [';', '{', '}', ']'].includes(t.value)) return false;
+      if (t.type === 'id' && t.value === 'static') return true;
+    }
+    return false;
+  }
+  // Splits the parenthesized list opened at k into top-level items.
+  function listItems(k) {
+    const items = []; let current = [], depth = 0;
+    const end = closeOf(k) - 1;
+    for (let j = k + 1; j < end; j++) {
+      const t = at(j);
+      if (t.type === 'punct') {
+        if (['(', '[', '{'].includes(t.value)) depth += 1;
+        else if ([')', ']', '}'].includes(t.value)) depth -= 1;
+        else if (t.value === '<' && depth === 0 && isId(j - 1)) { const g = arityAt(j); if (g.arity) { current.push(t); for (let m = j + 1; m < g.next; m++) current.push(at(m)); j = g.next - 1; continue; } }
+        else if (t.value === ',' && depth === 0) { items.push(current); current = []; continue; }
+      }
+      current.push(t);
+    }
+    if (current.length || items.length) items.push(current);
+    return { items, end };
+  }
+  function paramArity(open) {
+    if (!is(open, '(')) return { minArity: 0, maxArity: 0 };
+    const { items } = listItems(open);
+    let min = 0, max = 0;
+    for (const item of items) {
+      if (item.some(t => t.type === 'id' && t.value === 'params')) { max = Infinity; continue; }
+      max += 1;
+      if (!item.some(t => t.type === 'punct' && t.value === '=')) min += 1;
+    }
+    return { minArity: min, maxArity: max };
+  }
+  // An invocation `head … name(args)`. Declarations, constructors (new X()),
+  // attributes and keyword forms (nameof, typeof) are not calls.
+  function recordCall(head, nameIndex, segments, receiver, reference) {
+    if (!(inFunction() || head <= arrowUntil)) return;
+    const name = at(nameIndex).value;
+    if (KEYWORDS.has(name) || CONTEXTUAL.has(name) || is(head - 1, 'new') || attributeName(head)) return;
+    const open = arityAt(nameIndex + 1).next;
+    if (!is(open, '(')) return;
+    const { items, end } = listItems(open);
+    calls.push({ name, segments, receiver, argCount: items.length, line: at(head).line, start: at(head).start, end: at(end).start + 1,
+      ownerKeys: ownerKeys(), functions: enclosingFunctions(), reference, conditional: !!at(nameIndex).cond });
+  }
   function top() { return frames[frames.length - 1]; }
   function inFunction() { return frames.some(frame => frame.kind === 'function'); }
   function owners() { return frames.filter(f => f.kind === 'type' || f.kind === 'property' || f.kind === 'function').map(f => f.name); }
@@ -219,7 +282,7 @@ export function scanFile(text) {
     const prev = at(k - 1);
     const qual = name => [...owners(), name].join('.');
     if (frame.kind === 'property' && ['get', 'set', 'init', 'add', 'remove'].includes(token.value)) {
-      const fn = { name: `${frame.name}.${token.value}`, qualname: qual(token.value), syntaxKind: 'accessor', line: token.line };
+      const fn = { name: `${frame.name}.${token.value}`, qualname: qual(token.value), syntaxKind: 'accessor', line: token.line, nameIndex: k, ownerKey: ownerKey() };
       if (is(k + 1, '{')) return { fn, arrow: null };
       if (is(k + 1, '=>')) return { fn, arrow: k + 1 };
       return null;
@@ -227,7 +290,7 @@ export function scanFile(text) {
     if (KEYWORDS.has(token.value) && token.value !== 'this') return null;
     // Expression-bodied property: Type Name => expr;
     if (frame.kind === 'type' && is(k + 1, '=>') && prev && (prev.type === 'id' || ['>', ']', '?'].includes(prev.value)) && !KEYWORDS.has(token.value)) {
-      return { fn: { name: `${token.value}.get`, qualname: qual(`${token.value}.get`), syntaxKind: 'accessor', line: token.line }, arrow: k + 1 };
+      return { fn: { name: `${token.value}.get`, qualname: qual(`${token.value}.get`), syntaxKind: 'accessor', line: token.line, nameIndex: k, ownerKey: ownerKey() }, arrow: k + 1 };
     }
     let j = k + 1;
     if (is(j, '<')) { const generic = arityAt(j); if (!generic.arity) return null; j = generic.next; }
@@ -242,7 +305,8 @@ export function scanFile(text) {
     if (is(after, ':') && (is(after + 1, 'base') || is(after + 1, 'this')) && is(after + 2, '(')) after = closeOf(after + 2);
     while (is(after, 'where')) { while (after < tokens.length && !is(after, '{') && !is(after, '=>') && !is(after, ';')) after += 1; }
     const constructor = !inBody && frame.name === token.value;
-    const fn = { name: token.value, qualname: qual(token.value), syntaxKind: inBody ? 'localFunction' : constructor ? 'constructor' : 'method', line: token.line };
+    const fn = { name: token.value, qualname: qual(token.value), syntaxKind: inBody ? 'localFunction' : constructor ? 'constructor' : 'method', line: token.line,
+      nameIndex: k, ownerKey: ownerKey(), isStatic: hasStatic(k), ...paramArity(j) };
     if (is(after, '{')) return { fn, arrow: null };
     if (is(after, '=>')) return { fn, arrow: after };
     return null;
@@ -256,24 +320,30 @@ export function scanFile(text) {
   }
 
   // Records the dotted chain starting at k. Returns the index after it.
-  function addReference(k, absolute = false) {
+  function addReference(k, absolute = false, declHead = false) {
     const name = dotted(k);
     if (!name.segments.length) return k + 1;
     // A name immediately followed by '(' after '.' chains is usually a method;
     // a single identifier followed by '(' is an invocation, not a type.
-    if (name.segments.length === 1 && is(name.next, '(') && !is(k - 1, 'new')) return name.next;
+    const invoked = is(name.next, '(') || (is(name.next, '<') && arityAt(name.next).arity && is(arityAt(name.next).next, '('));
+    if (name.segments.length === 1 && invoked && !is(k - 1, 'new')) {
+      if (!declHead) recordCall(k, k, name.segments, 'bare', null);
+      return name.next;
+    }
     // The declared name in `Type Name;`, `Type Name = …`, `Type Name { get; }`
     // or a parameter `(Type Name)` is a member or variable name, not a type,
     // even when a type of the same name exists elsewhere.
-    if (name.segments.length === 1 && !absolute && declaredName(k, name.next)) return name.next;
+    if (name.segments.length === 1 && !absolute && declaredName(k, name.next)) { declaredNames.add(name.segments[0]); return name.next; }
     const arity = arityAt(name.next);
-    references.push({ segments: name.segments, arity: arity.arity, line: at(k).line, absolute, conditional: !!at(k).cond, attribute: attributeName(k),
-      namespace: currentNamespace(), outer: enclosingTypes() });
+    const reference = { segments: name.segments, arity: arity.arity, line: at(k).line, absolute, conditional: !!at(k).cond, attribute: attributeName(k),
+      namespace: currentNamespace(), outer: enclosingTypes() };
+    references.push(reference);
+    if (invoked && name.segments.length > 1 && !declHead) recordCall(k, name.next - 1, name.segments, 'qualified', reference);
     return name.next;
   }
 
   if (frames.length) errors.push({ line: at(tokens.length - 1)?.line || 1, message: 'Unbalanced braces: a declaration was not closed.' });
-  return { namespaces: [...namespaces], types, usings, references, errors, functions: measure(tokens, functions) };
+  return { namespaces: [...namespaces], types, usings, references, errors, functions: measure(tokens, functions), calls, declaredNames };
 }
 
 // Cyclomatic complexity (1 + branch points) and block nesting per function,
@@ -301,7 +371,11 @@ function measure(tokens, functions) {
       }
     }
     const endLine = Math.max(fn.line, tokens[fn.end]?.line ?? fn.line);
+    const last = tokens[fn.end];
     return { name: fn.name, qualname: fn.qualname, syntaxKind: fn.syntaxKind, line: fn.line, endLine, complexity, nesting,
-      deepestLine: Math.min(Math.max(deepestLine, fn.line), endLine) };
+      deepestLine: Math.min(Math.max(deepestLine, fn.line), endLine),
+      // Internal fields for call binding and source ranges; index.mjs strips them.
+      _start: tokens[fn.nameIndex].start, _end: last.start + (last.type === 'punct' || last.type === 'id' ? last.value.length : 1),
+      _owner: fn.ownerKey ?? null, _static: !!fn.isStatic, _min: fn.minArity ?? 0, _max: fn.maxArity ?? 0 };
   });
 }

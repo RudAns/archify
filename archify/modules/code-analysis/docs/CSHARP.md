@@ -111,8 +111,8 @@ interop wrappers, so that they do not dominate the graph.
 - Module cycles (`coupling/cycle`) are warnings: directory modules cut across
   assemblies (Unity `Editor/` subfolders join `Assembly-CSharp-Editor`), and
   types of one assembly may reference each other freely.
-- Calls are not collected yet (`calls` is empty and no call model is
-  recorded).
+- Calls bind lexically (see below); inherited members, extension methods,
+  delegates, events and virtual or interface dispatch are not followed.
 
 ## Function complexity
 
@@ -128,6 +128,26 @@ the `complexity/function` rule applies to C#.
   on its own and excluded from its parent.
 - Operators, conversion operators, indexer accessors' signatures and explicit
   interface implementations (`void IFoo.Bar()`) are not measured.
+
+## Calls
+
+`callModel` is `csharp-source-lexical-v1`. Every invocation inside a method,
+accessor, constructor or local function body is recorded in `calls` with its
+exact range. A target (`resolution: "csharp-source-method"`) is recorded only
+when the name leaves one candidate:
+
+- `M(...)` or `this.M(...)`: a local function of an enclosing function, else
+  the methods named `M` in the innermost enclosing type that declares `M`
+  (all `partial` parts);
+- `T.M(...)` where `T` binds to one analyzed type: its static methods named `M`.
+
+Candidates are filtered by argument count, honouring optional and `params`
+parameters; argument types are not compared, so overloads with the same count
+stay `ambiguous-binding`. Calls on values (`enemy.Hit()`, `GetComponent<T>()`
+results), inherited members (`GetComponent`, `StartCoroutine`), extension
+methods, delegates and events stay `unresolved`. Field initializers are not
+scanned. Question mode (`archify task question`) can show callers and callees
+of a C# function from these records.
 
 ## Standalone export
 

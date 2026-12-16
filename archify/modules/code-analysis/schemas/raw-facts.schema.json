@@ -639,6 +639,7 @@
               "java-qualified-static-method",
               "java-compiler-source-method",
               "cpp-direct-source",
+              "csharp-source-method",
               "unresolved"
             ]
           },
@@ -1096,6 +1097,7 @@
                   "commonjs-function",
                   "java-qualified-static-method",
                   "cpp-direct-source",
+                  "csharp-source-method",
                   "java-compiler-source-method"
                 ]
               },
