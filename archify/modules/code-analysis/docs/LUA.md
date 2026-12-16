@@ -1,0 +1,73 @@
+# Lua support
+
+The Lua adapter builds a file dependency graph from module loads and records
+function complexity. It is pure JavaScript: no Lua runtime is needed and
+analyzed code is never executed. It reads Lua 5.1–5.4 and LuaJIT source.
+
+```sh
+node archify/bin/archify.mjs code-analysis check /path/to/project --language lua --out out/lua --fail-on never
+```
+
+A tree whose only supported sources are Lua is selected automatically. In a
+tree with both C# and Lua (for example a Unity project with a Lua scripting
+layer), the language holding at least 90% of the two is selected; otherwise
+pass `--language lua` or `--language csharp`.
+
+## What is recorded
+
+- **Files**: `.lua`, `.lua.txt` and `.lua.bytes` (the last two are how Unity
+  projects often ship Lua as text assets). Files that are not UTF-8 are decoded
+  as GB18030 and listed under `languageScope.legacyEncodingFiles`. Precompiled
+  chunks (luac or LuaJIT bytecode) are reported as parse errors and skipped.
+- **Dependencies**: calls of the loader functions (default `require`) whose
+  argument is a string literal, in any call form (`require "a.b"`,
+  `require("a.b")`, `require 'a'`), plus `dofile`/`loadfile` with a literal
+  path. A load inside an `if`/loop at file level is marked `conditional`.
+  Method calls such as `obj:require(...)` are not loads. A loader called with a
+  computed name counts as `unresolved.opaque`.
+- **Functions**: named, local, method (`M:f`), assigned (`M.f = function`) and
+  table-field functions, with `endLine`, complexity and nesting.
+
+## Resolving module names
+
+A module name `a.b.c` is looked up as `a/b/c` (with any configured extension)
+or `a/b/c/init`:
+
+1. under each of `lua.roots`, in order;
+2. otherwise as a unique path suffix anywhere in the tree (when several match,
+   the shortest path wins);
+3. otherwise case-insensitively.
+
+`languageScope.resolvedBy` counts which step resolved each load. A name with
+several equally good candidates is not guessed: it counts as
+`unresolved.unknown` and is listed in `languageScope.ambiguousModules`. Names
+that match no file (standard libraries, C modules, engine bindings) count as
+`unresolved.external`.
+
+## Configuration
+
+```json
+{
+  "lua": {
+    "roots": ["Assets/Lua", "Assets/LuaScripts"],
+    "loaders": ["require", "import"],
+    "extensions": [".lua", ".lua.txt", ".lua.bytes"],
+    "generated": ["**/Gen/**"]
+  }
+}
+```
+
+All keys are optional string arrays. `loaders` lists every function name that
+loads a module by name; `generated` marks files that are counted but reported
+with the `generated` role.
+
+## Limitations
+
+- Custom loaders (`package.loaders`/`package.searchers`, engine file loaders)
+  may map names differently from the `package.path` convention used here; set
+  `lua.roots` to match the project's search path.
+- Globals, runtime module tables and C#/Lua binding layers (xLua, toLua, slua
+  and generated wrappers, `CS.*`) are not dependencies.
+- Call relationships between functions are not recorded.
+- Complexity is 1 plus each `if`, `elseif`, `while`, `for`, `repeat`, `and`
+  and `or`; nesting counts control blocks.

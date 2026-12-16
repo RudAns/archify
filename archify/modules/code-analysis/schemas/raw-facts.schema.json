@@ -81,7 +81,8 @@
             "rust",
             "c",
             "cpp",
-            "csharp"
+            "csharp",
+            "lua"
           ]
         },
         "adapter": {
@@ -1160,6 +1161,113 @@
     },
     "languageScope": {
       "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "language",
+            "roots",
+            "loaders",
+            "extensions",
+            "resolvedBy",
+            "ambiguousModules",
+            "legacyEncodingFiles",
+            "legacyEncodingFileCount",
+            "limitations"
+          ],
+          "properties": {
+            "language": {
+              "const": "lua"
+            },
+            "roots": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "loaders": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "extensions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "resolvedBy": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "root",
+                "suffix",
+                "case-insensitive"
+              ],
+              "properties": {
+                "root": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "suffix": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "case-insensitive": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "description": "How resolved module loads were mapped to files."
+            },
+            "ambiguousModules": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "specifier",
+                  "candidates",
+                  "count"
+                ],
+                "properties": {
+                  "specifier": {
+                    "type": "string"
+                  },
+                  "candidates": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/repoPath"
+                    }
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            },
+            "legacyEncodingFiles": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "$ref": "#/$defs/repoPath"
+              }
+            },
+            "legacyEncodingFileCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limitations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
         {
           "type": "object",
           "additionalProperties": false,

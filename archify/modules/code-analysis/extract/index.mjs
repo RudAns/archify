@@ -6,12 +6,13 @@ import * as rustAdapter from './rust/index.mjs';
 import * as cAdapter from './c/index.mjs';
 import * as cppAdapter from './cpp/index.mjs';
 import * as csharpAdapter from './csharp/index.mjs';
+import * as luaAdapter from './lua/index.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fail } from './shared/diagnostics.mjs';
 import { JAVA_BUILD_MARKERS, listFiles } from './shared/files.mjs';
 
-const INVENTORY_ADAPTERS = [tsAdapter, pyAdapter, javaAdapter, goAdapter, rustAdapter, csharpAdapter];
+const INVENTORY_ADAPTERS = [tsAdapter, pyAdapter, javaAdapter, goAdapter, rustAdapter, csharpAdapter, luaAdapter];
 const ADAPTERS = [...INVENTORY_ADAPTERS, cAdapter, cppAdapter];
 
 export function selectAdapter(root, config, requested) {
@@ -28,8 +29,19 @@ export function selectAdapter(root, config, requested) {
   const matched = ADAPTERS.filter((a) => INVENTORY_ADAPTERS.includes(a)
     ? a.detect(root, config, files)
     : a.detect(root, config));
-  // C# is outside the default include list; offer it only when nothing else matched.
-  if (!matched.length && csharpAdapter.detectFallback(root, config)) return csharpAdapter;
+  // C# and Lua are outside the default include list; offer them only when
+  // nothing else matched. A mixed C#/Lua tree (Unity with a Lua runtime) needs
+  // one to hold at least 90% of the two, otherwise --language chooses.
+  if (!matched.length) {
+    const fallback = [{ adapter: csharpAdapter, files: csharpAdapter.fallbackCount(root, config) }, { adapter: luaAdapter, files: luaAdapter.fallbackCount(root, config) }]
+      .filter(entry => entry.files > 0).sort((a, b) => b.files - a.files);
+    const total = fallback.reduce((sum, entry) => sum + entry.files, 0);
+    if (fallback.length === 1 || (fallback.length > 1 && fallback[0].files * 100 >= total * 90)) return fallback[0].adapter;
+    if (fallback.length > 1) fail('extract/adapter-ambiguous', `More than one language adapter matches (${fallback.map(e => `${e.adapter.id}: ${e.files} files`).join(', ')}); choose one explicitly.`, {
+      subject: { root }, evidence: { detected: fallback.map(e => e.adapter.id), counts: fallback.map(e => ({ adapter: e.adapter.id, files: e.files })) },
+      supportedFixes: fallback.map(e => `pass --language ${e.adapter.id} (${e.files} files)`),
+    });
+  }
   if (!matched.length) fail('extract/adapter-undetected', 'No language adapter matched the analyzed directory.', {
     subject: { root }, evidence: { supported },
     supportedFixes: ['point at a directory containing supported source files', 'pass --language explicitly'],

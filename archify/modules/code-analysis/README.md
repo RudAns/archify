@@ -103,7 +103,7 @@ and Ajv with SARIF draft/format support) ship pre-bundled in
 regenerate them by running `pnpm run build:vendor` from `archify/modules/code-analysis/`
 after changing those pinned versions. Open the URL the command
 prints and keep the process running. Options:
-`--language ts|py|java|go|rust|c|cpp` (choose explicitly for a mixed-language root), `--map overlay-map.json`
+`--language ts|py|java|go|rust|c|cpp|csharp|lua` (choose explicitly for a mixed-language root), `--map overlay-map.json`
 (`{"componentId": ["moduleId", …]}` when the IR's `sources` do not say which
 modules a component stands for), `--config file.json` (thresholds, include /
 exclude, roles), `--quality standard|showcase` (passed to `archify deliver`).

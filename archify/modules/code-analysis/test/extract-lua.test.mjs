@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { loadConfig, extractFacts, buildGraph, evaluateGraph } from '../lib/analysis.mjs';
+import { selectAdapter } from '../extract/index.mjs';
+import { lex } from '../extract/lua/lex.mjs';
+import { scanFile } from '../extract/lua/scan.mjs';
+
+function fixture(t, sources) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-lua-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [file, text] of Object.entries(sources)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  }
+  return root;
+}
+const capture = (root, overrides = {}) => extractFacts(root, { language: 'lua', config: { ...loadConfig(), ...overrides } }).facts;
+const edges = facts => facts.imports.filter(i => i.resolved).map(i => `${i.from} -> ${i.to} (${i.specifier})`).sort();
+
+test('lua: lexer skips comments and long brackets, keeps string values', () => {
+  const source = [
+    '-- require "commented"',
+    '--[==[ require "long comment" ]] still comment ]==]',
+    'local s = [[ require "in long string" ]]',
+    'local a = require("a.b") local b = require \'c\'',
+    'local e = "esc\\"aped" .. \'x\\z',
+    '   y\'',
+  ].join('\n');
+  const { tokens, errors } = lex(source);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(tokens.filter(t => t.type === 'string').map(t => t.value), [' require "in long string" ', 'a.b', 'c', 'esc"aped', 'xy']);
+  assert.deepEqual(scanFile(source).loads.map(l => l.specifier), ['a.b', 'c']);
+});
+
+test('lua: scanner records loader forms, dynamic and conditional loads', () => {
+  const { loads, errors } = scanFile([
+    'local A = require "a"',
+    'local B = require("b.c")',
+    'local C = import("ui.panel")',
+    'local name = "x"; local D = require(name)',
+    'local E = obj:require("not.a.load")',
+    'if DEBUG then local F = require "dbg" end',
+    'dofile("tools/setup.lua")',
+  ].join('\n'), ['require', 'import']);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(loads.map(l => [l.kind, l.specifier, l.line, !!l.conditional]), [
+    ['require', 'a', 1, false], ['require', 'b.c', 2, false], ['require', 'ui.panel', 3, false],
+    ['dynamic', null, 4, false], ['require', 'dbg', 6, true], ['file', 'tools/setup.lua', 7, false],
+  ]);
+});
+
+test('lua: functions, qualified names and complexity', () => {
+  const { functions, errors } = scanFile([
+    'local M = {}',
+    'function M.new(x)',
+    '  if x and x > 0 then',
+    '    for i = 1, x do',
+    '      while i > 0 do i = i - 1 end',
+    '    end',
+    '  elseif x or y then',
+    '    repeat x = x + 1 until x > 3',
+    '  end',
+    '  local function helper() return 1 end',
+    '  return helper',
+    'end',
+    'function M:say() end',
+    'M.cb = function() end',
+    'local t = { f = function() do end end }',
+    'return M',
+  ].join('\n'));
+  assert.deepEqual(errors, []);
+  assert.deepEqual(functions.map(f => [f.qualname, f.name, f.line, f.endLine, f.complexity, f.nesting]), [
+    ['M.new', 'new', 2, 12, 8, 3],
+    ['M.new/helper', 'helper', 10, 10, 1, 0],
+    ['M:say', 'say', 13, 13, 1, 0],
+    ['M.cb', 'cb', 14, 14, 1, 0],
+    ['f', 'f', 15, 15, 1, 1],
+  ]);
+  assert.equal(functions[0].deepestLine, 5);
+});
+
+test('lua: unbalanced blocks are parse errors', () => {
+  assert.ok(scanFile('function f()\n if x then\nend').errors.length);
+  assert.ok(scanFile('end').errors.length);
+});
+
+test('lua: resolution by root, unique suffix, init.lua, case and ambiguity', t => {
+  const root = fixture(t, {
+    'Assets/Lua/main.lua': 'local a = require "game.player"\nlocal b = require "util"\nlocal c = require "UI.Panel"\nlocal d = require "net"\nlocal e = require "dup"\nlocal f = require "missing.mod"\nlocal g = require("string")\n',
+    'Assets/Lua/game/player.lua': 'return {}',
+    'Assets/Lua/util/init.lua': 'return {}',
+    'Assets/Lua/ui/panel.lua.txt': 'return {}',
+    'Assets/Lua/net.lua': 'return {}',
+    'Assets/Lua/a/dup.lua': 'return {}',
+    'Assets/Lua/b/dup.lua': 'return {}',
+  });
+  const facts = capture(root, { lua: { roots: ['Assets/Lua'] } });
+  assert.deepEqual(edges(facts), [
+    'Assets/Lua/main.lua -> Assets/Lua/game/player.lua (game.player)',
+    'Assets/Lua/main.lua -> Assets/Lua/net.lua (net)',
+    'Assets/Lua/main.lua -> Assets/Lua/ui/panel.lua.txt (UI.Panel)',
+    'Assets/Lua/main.lua -> Assets/Lua/util/init.lua (util)',
+  ]);
+  assert.deepEqual(facts.languageScope.resolvedBy, { root: 3, suffix: 0, 'case-insensitive': 1 });
+  assert.equal(facts.languageScope.ambiguousModules[0].specifier, 'dup');
+  assert.equal(facts.unresolved.unknown, 1);
+  assert.equal(facts.unresolved.external, 2);
+  // Without roots the unique suffix still resolves.
+  const bySuffix = capture(root);
+  assert.equal(edges(bySuffix).length, 4);
+  assert.equal(bySuffix.languageScope.resolvedBy.suffix, 3);
+});
+
+test('lua: GB18030 files decode, bytecode is skipped, config is validated', t => {
+  const root = fixture(t, { 'a.lua': 'require "b"', 'b.lua': 'return 1', 'c.lua': '' });
+  fs.writeFileSync(path.join(root, 'b.lua'), Buffer.concat([Buffer.from('-- '), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from('\nreturn 1\n')]));
+  fs.writeFileSync(path.join(root, 'c.lua'), Buffer.from('\x1bLuaS\x00\x19\x93', 'latin1'));
+  const facts = capture(root);
+  assert.deepEqual(edges(facts), ['a.lua -> b.lua (b)']);
+  assert.deepEqual(facts.languageScope.legacyEncodingFiles, ['b.lua']);
+  assert.deepEqual(facts.parse_errors.map(e => e.path), ['c.lua']);
+  assert.throws(() => capture(root, { lua: { roots: 'Lua' } }), /lua\.roots/);
+});
+
+test('lua: automatic selection and mixed C#/Lua trees', t => {
+  assert.equal(selectAdapter(fixture(t, { 'scripts/main.lua': 'return 1' }), loadConfig()).id, 'lua');
+  const mixed = fixture(t, { 'Assets/A.cs': 'class A {}', 'Lua/main.lua': 'require "x"' });
+  assert.throws(() => selectAdapter(mixed, loadConfig()), /--language|choose one/);
+});
+
+test('lua: facts build a graph and feed the complexity rule', t => {
+  const branches = Array.from({ length: 26 }, (_, i) => `  if x == ${i} then y = y + 1 end`).join('\n');
+  const root = fixture(t, {
+    'src/a.lua': 'local b = require "b"\nreturn {}',
+    'src/b.lua': `local M = {}\nfunction M.big(x)\n  local y = 0\n${branches}\n  return y\nend\nreturn M`,
+  });
+  const facts = capture(root);
+  assert.deepEqual(edges(facts), ['src/a.lua -> src/b.lua (b)']);
+  const findings = evaluateGraph(buildGraph(facts, loadConfig()), loadConfig(), facts);
+  const complex = findings.diagnostics.filter(f => f.code === 'complexity/function');
+  assert.equal(complex.length, 1);
+  assert.match(JSON.stringify(complex[0]), /M\.big/);
+});

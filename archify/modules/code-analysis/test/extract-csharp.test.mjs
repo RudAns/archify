@@ -173,7 +173,8 @@ test('csharp: default inventory is unchanged; a tree with other supported source
   const root = fixture(t, { 'src/a.ts': 'export const a = 1;', 'Tools/B.cs': 'class B {}', 'scripts/x.lua': 'return 1' });
   assert.ok(!loadConfig().include.includes('**/*.cs'));
   assert.equal(selectAdapter(root, loadConfig()).id, 'ts');
-  const lua = fixture(t, { 'Assets/A.cs': 'class A {}', 'Lua/main.lua': 'require "x"' });
+  const lua = fixture(t, { 'Assets/A.cs': 'class A {}', 'Assets/B.cs': 'class B {}', 'Assets/C.cs': 'class C {}', 'Assets/D.cs': 'class D {}', 'Assets/E.cs': 'class E {}',
+    'Assets/F.cs': 'class F {}', 'Assets/G.cs': 'class G {}', 'Assets/H.cs': 'class H {}', 'Assets/I.cs': 'class I {}', 'Lua/main.lua': 'require "x"' });
   assert.equal(selectAdapter(lua, loadConfig()).id, 'csharp');
 });
 

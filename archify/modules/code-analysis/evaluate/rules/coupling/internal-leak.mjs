@@ -4,7 +4,7 @@
 // A module's entry files are, in order of authority:
 //   1. files matching `rules.coupling.internalLeak.entries` (path globs) in the
 //      analysis config: the project has said what its public surface is;
-//   2. otherwise an index.* (JS/TS) or __init__.py (Python) file directly in
+//   2. otherwise an index.* (JS/TS), __init__.py (Python) or init.lua (Lua) file directly in
 //      the module's folder.
 //
 // For every resolved import from another module (test and generated files
@@ -31,7 +31,7 @@ export const severity = 'warning';
 export const confidence = 1;
 export const version = 1;
 
-const ENTRY_FILE = /^(index\.(?:[cm]?[jt]sx?)|__init__\.py)$/;
+const ENTRY_FILE = /^(index\.(?:[cm]?[jt]sx?)|__init__\.py|init\.lua)$/;
 // Bundled third-party code is imported the way its bundler laid it out.
 const VENDORED = /(^|\/)(vendor|vendored|third_party|third-party)\//;
 

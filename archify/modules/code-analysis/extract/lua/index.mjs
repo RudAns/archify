@@ -1,0 +1,131 @@
+// Lua source adapter: module dependencies from require-like calls with a
+// literal specifier, and function complexity. Pure JavaScript; no Lua VM runs
+// and analyzed code is never executed. Module paths are resolved the way
+// package.path / custom loaders usually map them ("a.b.c" -> a/b/c.lua under a
+// root), which is a heuristic: loaders are configurable at runtime. See docs/LUA.md.
+import { listFiles, snapshotFiles, classifyRole, lineCount } from '../shared/files.mjs';
+import { matcher } from '../shared/glob.mjs';
+import { describeRepository } from '../shared/git.mjs';
+import { fail } from '../shared/diagnostics.mjs';
+import { scanFile } from './scan.mjs';
+
+export const id = 'lua';
+export const REVISION = 1;
+export const PARSER = 'archify-lua-scanner@1';
+const DEFAULT_EXTENSIONS = ['.lua', '.lua.txt', '.lua.bytes'];
+const EXCLUDES = ['Library/**', 'Temp/**', 'Logs/**', '**/bin/**', '**/obj/**'];
+const extensionsOf = config => config.lua?.extensions || DEFAULT_EXTENSIONS;
+export const isLuaSource = (file, extensions = DEFAULT_EXTENSIONS) => extensions.some(ext => file.endsWith(ext));
+export const luaInclude = (include, extensions = DEFAULT_EXTENSIONS) => [...(include || ['**/*']), ...extensions.map(ext => `**/*${ext}`).filter(g => !(include || []).includes(g))];
+export const detect = (root, config, files = listFiles(root, config)) => files.some(file => isLuaSource(file, extensionsOf(config)));
+export const countSources = (root, config, files = listFiles(root, config)) => files.filter(file => isLuaSource(file, extensionsOf(config))).length;
+export const fallbackCount = (root, config) => listFiles(root, { ...config, include: luaInclude(config.include, extensionsOf(config)), exclude: [...(config.exclude || []), ...EXCLUDES] })
+  .filter(file => isLuaSource(file, extensionsOf(config))).length;
+
+export function extract(root, config) {
+  const options = config.lua ?? {};
+  const strings = value => Array.isArray(value) && value.every(v => typeof v === 'string' && v);
+  if (options === null || typeof options !== 'object' || Array.isArray(options)
+    || Object.keys(options).some(key => !['roots', 'loaders', 'extensions', 'generated'].includes(key))
+    || ['roots', 'loaders', 'extensions', 'generated'].some(key => options[key] !== undefined && !strings(options[key]))) {
+    fail('extract/lua-config-invalid', 'Lua scope accepts lua.roots, lua.loaders, lua.extensions and lua.generated as arrays of strings.', {
+      subject: { option: 'config.lua' }, supportedFixes: ['set the Lua options to string arrays, or remove the lua setting'],
+    });
+  }
+  const extensions = extensionsOf(config);
+  const loaders = options.loaders || ['require'];
+  const roots = (options.roots || []).map(r => r.replace(/\\/g, '/').replace(/\/+$/, ''));
+  const included = matcher(luaInclude(config.include, extensions));
+  const captured = snapshotFiles(root, { ...config, include: luaInclude(config.include, extensions), exclude: [...(config.exclude || []), ...EXCLUDES] },
+    file => included(file) && isLuaSource(file, extensions));
+  const generated = matcher(options.generated || []);
+  const files = [], units = [], parse_errors = [], legacyEncoding = [];
+  for (const [file, bytes] of captured) {
+    let sourceText;
+    try { sourceText = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    catch {
+      try { sourceText = new TextDecoder('gb18030', { fatal: true }).decode(bytes); legacyEncoding.push(file); }
+      catch { sourceText = bytes.toString('utf8'); parse_errors.push({ path: file, message: 'Lua source is neither UTF-8 nor GB18030; this file could not be decoded.' }); }
+    }
+    const baseRole = classifyRole(file, config.roles);
+    files.push({ path: file, sourceText, loc: lineCount(sourceText), role: baseRole === 'source' && generated(file) ? 'generated' : baseRole });
+    if (parse_errors.at(-1)?.path === file) continue;
+    // Precompiled chunks (luac / LuaJIT bytecode) are not source.
+    if (/^\x1bLua|^\x1bLJ/.test(sourceText)) { parse_errors.push({ path: file, message: 'Precompiled Lua bytecode; not analyzed.' }); continue; }
+    const scanned = scanFile(sourceText.replace(/^﻿/, ''), loaders);
+    if (scanned.errors.length) { parse_errors.push({ path: file, message: scanned.errors.map(e => `line ${e.line}: ${e.message}`).join(' ').slice(0, 600) }); continue; }
+    units.push({ file, ...scanned });
+  }
+
+  // Module index: path without extension, '/'-separated; also directory/init.
+  const stripped = new Map(); // module path -> [files]
+  const add = (key, file) => { if (!stripped.has(key)) stripped.set(key, []); stripped.get(key).push(file); };
+  for (const { path } of files) {
+    const ext = extensions.find(e => path.endsWith(e));
+    const base = path.slice(0, -ext.length);
+    add(base, path);
+    if (base.endsWith('/init')) add(base.slice(0, -5), path);
+  }
+  const lowerIndex = new Map();
+  for (const [key, list] of stripped) { const lower = key.toLowerCase(); lowerIndex.set(lower, [...(lowerIndex.get(lower) || []), ...list]); }
+  const keys = [...stripped.keys()];
+  const candidatesFor = (specifier, isPath) => {
+    // require names use dots; dofile/loadfile take a path whose dots are literal.
+    const slashed = specifier.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+    const module = (isPath ? slashed.replace(new RegExp(`(${extensions.map(e => e.replace(/\./g, '\\.')).join('|')})$`), '') : slashed.replace(/\.lua$/, '').replace(/\./g, '/')).replace(/^\/+/, '');
+    for (const root of roots) { const hit = stripped.get(root ? `${root}/${module}` : module); if (hit) return { files: hit, via: 'root' }; }
+    const suffix = keys.filter(key => key === module || key.endsWith(`/${module}`));
+    if (suffix.length) {
+      // Prefer the shortest prefix: deeper duplicates are usually copies.
+      const shortest = Math.min(...suffix.map(key => key.length));
+      const best = suffix.filter(key => key.length === shortest).flatMap(key => stripped.get(key));
+      return { files: [...new Set(best)], via: 'suffix', alternatives: suffix.length };
+    }
+    const lower = module.toLowerCase();
+    const loose = [...lowerIndex.keys()].filter(key => key === lower || key.endsWith(`/${lower}`));
+    if (loose.length) return { files: [...new Set(loose.flatMap(key => lowerIndex.get(key)))], via: 'case-insensitive' };
+    return { files: [], via: null };
+  };
+
+  const imports = [], unresolved = { external: 0, outside: 0, unknown: 0, opaque: 0 };
+  const ambiguous = new Map(), viaCounts = { root: 0, suffix: 0, 'case-insensitive': 0 };
+  for (const unit of units) {
+    const seen = new Set();
+    for (const load of unit.loads) {
+      if (load.kind === 'dynamic') { unresolved.opaque += 1; continue; }
+      const { files: targets, via } = candidatesFor(load.specifier, load.kind === 'file');
+      const base = { from: unit.file, specifier: load.specifier, kind: 'require', line: load.line, ...(load.conditional ? { conditional: true } : {}) };
+      if (targets.length === 1) {
+        viaCounts[via] += 1;
+        if (targets[0] !== unit.file && !seen.has(targets[0])) { seen.add(targets[0]); imports.push({ ...base, to: targets[0], resolved: true }); }
+        continue;
+      }
+      if (targets.length > 1) {
+        unresolved.unknown += 1;
+        const entry = ambiguous.get(load.specifier) || { specifier: load.specifier, candidates: targets.slice(0, 5), count: 0 };
+        entry.count += 1; ambiguous.set(load.specifier, entry);
+      } else unresolved.external += 1;
+      imports.push({ ...base, resolved: false });
+    }
+  }
+  return {
+    schema_version: 1,
+    repository: { ...describeRepository(root), language: id, adapter: PARSER, adapterRevision: REVISION },
+    files, packageMarkers: [], imports, symbols: [], calls: [],
+    functions: units.flatMap(unit => unit.functions.map(fn => ({ file: unit.file, ...fn }))),
+    ...(parse_errors.length ? { parse_errors } : {}),
+    unresolved,
+    languageScope: {
+      language: id, roots, loaders, extensions,
+      resolvedBy: viaCounts,
+      ambiguousModules: [...ambiguous.values()].sort((a, b) => b.count - a.count || a.specifier.localeCompare(b.specifier)).slice(0, 100),
+      legacyEncodingFiles: legacyEncoding.slice(0, 200), legacyEncodingFileCount: legacyEncoding.length,
+      limitations: [
+        'Only calls of the configured loaders (default require) with a literal string, plus dofile/loadfile with a literal path, are dependencies. Computed specifiers count as opaque.',
+        'A module name maps to a file the way package.path usually does ("a.b.c" -> a/b/c.lua or a/b/c/init.lua) under lua.roots, otherwise by unique path suffix (shortest wins), then case-insensitively. Custom loaders can map names differently.',
+        'Global variables, C#/Lua bindings (xLua, toLua, slua) and runtime module tables are not tracked; CS.* and generated wrappers are not dependencies.',
+        'Function complexity: 1 plus each if/elseif/while/for/repeat/and/or; nesting counts control blocks.',
+      ],
+    },
+  };
+}

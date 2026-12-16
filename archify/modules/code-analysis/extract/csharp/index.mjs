@@ -20,7 +20,7 @@ export const isCSharpSource = file => file.endsWith('.cs');
 export const csharpInclude = include => [...(include || ['**/*']), ...((include || []).includes('**/*.cs') ? [] : ['**/*.cs'])];
 export const detect = (root, config, files = listFiles(root, config)) => files.some(isCSharpSource);
 export const countSources = (root, config, files = listFiles(root, config)) => files.filter(isCSharpSource).length;
-export const detectFallback = (root, config) => listFiles(root, { ...config, include: csharpInclude(config.include), exclude: [...(config.exclude || []), ...CSHARP_EXCLUDES] }).some(isCSharpSource);
+export const fallbackCount = (root, config) => listFiles(root, { ...config, include: csharpInclude(config.include), exclude: [...(config.exclude || []), ...CSHARP_EXCLUDES] }).filter(isCSharpSource).length;
 
 // Build output and Unity caches are never analyzed C# sources.
 export const CSHARP_EXCLUDES = ['**/bin/**', '**/obj/**', 'Library/**', 'Temp/**', 'Logs/**', 'UserSettings/**', '**/.vs/**'];

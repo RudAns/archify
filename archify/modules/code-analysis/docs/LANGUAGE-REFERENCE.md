@@ -106,6 +106,21 @@ predefined assemblies, or one assembly for a loose folder. A tree whose only
 supported sources are C# is selected automatically; otherwise pass
 `--language csharp`. See [C# support and limitations](CSHARP.md).
 
+## Lua
+
+```sh
+node archify/bin/archify.mjs code-analysis check /path/to/project --language lua --out out/lua --fail-on never
+```
+
+Lua needs no Lua runtime; analyzed code is never executed. A pure-JavaScript
+lexer finds `require` calls (and configured loader functions) with a literal
+module name, plus `dofile`/`loadfile` with a literal path, and measures function
+complexity. Module names map to files the way `package.path` usually does,
+under `lua.roots` or by unique path suffix. A tree whose only supported sources
+are Lua is selected automatically; a mixed C#/Lua tree needs `--language`
+unless one language holds 90% of the files. See
+[Lua support and limitations](LUA.md).
+
 ## Evidence
 
 For every language, `raw-facts.json` records parsed files, source locations,
