@@ -217,6 +217,14 @@ export function scanFile(text) {
     const prev = at(k - 1);
     if (prev.type === 'id' && (prev.value === 'var' || prev.value === 'dynamic')) {
       if (prev.value === 'var' && is(next, '=') && is(next + 1, 'new') && isId(next + 2)) typeHead = next + 2;
+      // var x = value; / var x = T.Member;  typed later from the chain's declared types.
+      else if (prev.value === 'var' && is(next, '=') && isId(next + 1) && !KEYWORDS.has(at(next + 1).value)) {
+        const chain = dotted(next + 1);
+        if (is(chain.next, ';') && inFunction()) {
+          declarations.push({ name: at(k).value, typeHead: null, chain: chain.segments, chainHead: next + 1, scope: 'local', owner: ownerKey(), fn: enclosingFunctions()[0] ?? lastHead });
+          return;
+        }
+      }
     } else {
       let end = k - 1;
       if (is(end, '?')) end -= 1;

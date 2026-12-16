@@ -89,6 +89,10 @@ export function bindCalls(units) {
       named = true;
       const fitting = candidates.filter(c => accepts(c.fn, call.argCount, call.typeArgs));
       if (fitting.length === 1) return { hit: fitting[0] };
+      // A managed wrapper next to an extern import of the same shape (ToLua's
+      // lua_pushboolean(IntPtr, bool) beside the int import) is what source calls.
+      const managed = fitting.filter(c => c.fn.syntaxKind !== 'externMethod');
+      if (managed.length === 1 && fitting.length > 1) return { hit: managed[0] };
       if (fitting.length > 1) return { reason: 'ambiguous-binding' };
     }
     return { reason: 'no-local-function-binding', named };
@@ -99,18 +103,44 @@ export function bindCalls(units) {
     const heads = typeOfHead.get(unit);
     const locals = unit.functions.filter(fn => fn.syntaxKind === 'localFunction' && fn._record.sourceRange);
     const localTypes = new Map(); // function qualname -> name -> type key (null when ambiguous)
-    for (const decl of unit.declarations) if (decl.scope === 'local' && decl.fn && heads.has(decl.typeHead)) {
+    const setLocal = (decl, type) => {
       if (!localTypes.has(decl.fn)) localTypes.set(decl.fn, new Map());
-      const table = localTypes.get(decl.fn), type = heads.get(decl.typeHead);
+      const table = localTypes.get(decl.fn);
       table.set(decl.name, table.has(decl.name) && table.get(decl.name) !== type ? null : type);
-    }
-    // The type of a value named `name` at the call: locals of the enclosing
-    // functions, then members of the enclosing types and their bases.
+    };
+    for (const decl of unit.declarations) if (decl.scope === 'local' && decl.fn && heads.has(decl.typeHead)) setLocal(decl, heads.get(decl.typeHead));
     const valueType = (call, name) => {
       for (const fn of call.functions) { const type = localTypes.get(fn)?.get(name); if (type !== undefined) return type; }
       for (const owner of call.ownerKeys) { const type = memberType(owner, name); if (type !== undefined) return type; }
       return undefined;
     };
+    function qualifierType(context, qualifier, bound) {
+      let type, index;
+      const value = valueType(context, qualifier[0]);
+      if (value !== undefined) { type = value; index = 1; }
+      else if (bound && !unit.declaredNames.has(qualifier[0])) {
+        // T.M() or T.Member.M(): the reference bound the longest type prefix.
+        const typeName = bound.replace(/`\d+$/, '').split('.').pop();
+        const at = qualifier.lastIndexOf(typeName);
+        if (at >= 0) { type = bound; index = at + 1; }
+      }
+      let staticOnly = index !== undefined && value === undefined && index === qualifier.length;
+      for (; type && index < qualifier.length; index += 1) { type = memberType(type, qualifier[index]); staticOnly = false; }
+      return { type, staticOnly };
+    }
+    // The declared type of the value a chain denotes (not a type itself).
+    function chainType(context, chain, bound) {
+      const { type, staticOnly } = qualifierType(context, chain, bound);
+      return type && !staticOnly ? type : null;
+    }
+    // var x = chain; in source order, so a later var can use an earlier one.
+    const chainContext = decl => ({ functions: [decl.fn], ownerKeys: decl.owner ? [decl.owner] : [] });
+    for (const decl of unit.declarations) if (decl.chain && decl.fn) {
+      const type = chainType(chainContext(decl), decl.chain, heads.get(decl.chainHead));
+      if (type) setLocal(decl, type);
+    }
+    // The type of a value named `name` at the call: locals of the enclosing
+    // functions, then members of the enclosing types and their bases.
     for (const call of unit.calls) {
       const start = unit.position(call.start), end = unit.position(call.end);
       const base = { file: unit.file, line: start.line, column: start.column, endLine: end.line, endColumn: end.column };
@@ -129,19 +159,8 @@ export function bindCalls(units) {
           }
         }
       } else if (call.receiver === 'qualified') {
-        const qualifier = call.segments.slice(0, -1);
-        let type, index;
-        const value = valueType(call, qualifier[0]);
-        if (value !== undefined) { type = value; index = 1; }
-        else if (call.reference?.bound && !unit.declaredNames.has(qualifier[0])) {
-          // T.M() or T.Member.M(): the reference bound the longest type prefix.
-          const typeName = call.reference.bound.replace(/`\d+$/, '').split('.').pop();
-          const at = qualifier.lastIndexOf(typeName);
-          if (at >= 0) { type = call.reference.bound; index = at + 1; }
-        }
-        let staticOnly = index !== undefined && value === undefined && index === qualifier.length;
-        for (; type && index < qualifier.length; index += 1) { type = memberType(type, qualifier[index]); staticOnly = false; }
-        if (type) result = lookup(type, call, staticOnly);
+        const resolved = qualifierType(call, call.segments.slice(0, -1), call.reference?.bound);
+        if (resolved.type) result = lookup(resolved.type, call, resolved.staticOnly);
       }
       counts.total += 1;
       if (result.hit) { counts.bound += 1; calls.push({ ...base, resolution: 'csharp-source-method', target: target(result.hit) }); }

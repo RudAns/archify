@@ -406,6 +406,10 @@ test('csharp: calls bind through declared value types, base classes, type argume
       '    Check.Get(1);',
       '    unknown.Hit(6);',
       '    target.Tick();',
+      '    var n = target.Next;',
+      '    n.Hit(7);',
+      '    var m = Mgr.Instance;',
+      '    m.Run();',
       '  }',
       '}',
     ].join('\n'),
@@ -414,7 +418,7 @@ test('csharp: calls bind through declared value types, base classes, type argume
   const rows = facts.calls.filter(c => c.file === 'Game.cs').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : c.target.name]);
   assert.deepEqual(rows, [
     [5, 'Hit'], [6, 'Hit'], [8, 'Hit'], [9, 'Hit'], [10, 'Run'], [11, 'Spawn'], [12, 'lua_gettop'], [13, 'Get'],
-    [14, 'ambiguous-binding'], [15, 'unsupported-callee'], [16, 'Tick'],
+    [14, 'ambiguous-binding'], [15, 'unsupported-callee'], [16, 'Tick'], [18, 'Hit'], [20, 'Run'],
   ]);
   assert.equal(facts.calls.find(c => c.file === 'Game.cs' && c.line === 13).target.line, 7);
   assert.ok(facts.functions.some(f => f.name === 'lua_gettop' && f.syntaxKind === 'externMethod'));

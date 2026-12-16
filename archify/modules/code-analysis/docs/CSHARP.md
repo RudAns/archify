@@ -142,8 +142,8 @@ when the name leaves one candidate:
 - `T.M(...)` where `T` binds to one analyzed type: its static methods named `M`;
 - `value.M(...)`, `value.Member.M(...)` and `T.Member.M(...)` where `value` is
   a local, parameter, field or property whose declared type (or
-  `var x = new T(...)`) binds to an analyzed type, following declared member
-  types along the chain.
+  `var x = new T(...)`, `var x = value.Member;`, `var x = T.Member;`) binds to
+  an analyzed type, following declared member types along the chain.
 
 Candidates are filtered by argument count, honouring optional and `params`
 parameters, and by explicit type arguments (`Get<T>()`); argument types are
@@ -151,7 +151,8 @@ not compared, so overloads with the same count stay `ambiguous-binding`. A call
 through a declared type names the declaration in that type or its bases; a
 `virtual`, `override` or interface call may run another implementation at run
 time. `extern` methods (`DllImport`) are recorded as functions with
-`syntaxKind: "externMethod"`. Calls on values of undeclared or external type
+`syntaxKind: "externMethod"`; when an extern import and one managed method
+accept the same argument count, the managed method is chosen. Calls on values of undeclared or external type
 (`GetComponent<T>()` results, `var` without `new`), inherited members of
 external base classes (`StartCoroutine`), extension methods, delegates and
 events stay `unresolved`. Field initializers are not
