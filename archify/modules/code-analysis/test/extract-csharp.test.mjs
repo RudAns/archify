@@ -268,9 +268,12 @@ test('csharp: files inside a well-known namespace keep its types protected from 
 
 test('csharp: enum members and System.Diagnostics.Debug are not matched to an in-tree Debug type', t => {
   const root = fixture(t, {
-    'Shim.cs': 'public static class Debug { }\n',
+    'Shim.cs': '#if OLD_UNITY\npublic static class Debug { }\n#endif\n',
     'Kinds.cs': 'enum LogKind { Info, Debug = 2, Error }\n',
     'Build.cs': 'using System.Diagnostics;\nnamespace Tools { class Build { void M() { Debug.Assert(true); } } }\n',
+    'Real.cs': 'class Real { Debug d; }\n',
   });
-  assert.deepEqual(edges(capture(root)), []);
+  // Kinds.cs declares a member, not a reference; Build.cs means System.Diagnostics.Debug.
+  // Without an imported namespace the (conditional) shim is still the only candidate.
+  assert.deepEqual(edges(capture(root)), ['Real.cs -> Shim.cs (Debug)']);
 });
