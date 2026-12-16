@@ -12,7 +12,7 @@ import { lineIndex } from '../shared/positions.mjs';
 import { createHash } from 'node:crypto';
 
 export const id = 'lua';
-export const REVISION = 3;
+export const REVISION = 4;
 export const PARSER = 'archify-lua-scanner@1';
 const DEFAULT_EXTENSIONS = ['.lua', '.lua.txt', '.lua.bytes'];
 // Unity ignores hidden folders, folders ending in ~ (package Samples~) and cvs folders.
@@ -68,6 +68,10 @@ export function extract(root, config) {
     if (/^\x1bLua|^\x1bLJ/.test(sourceText)) { parse_errors.push({ path: file, message: 'Precompiled Lua bytecode; not analyzed.' }); continue; }
     const scanned = scanFile(sourceText, loaders, options.classFunctions || ['class']);
     if (scanned.errors.length) { parse_errors.push({ path: file, message: scanned.errors.map(e => `line ${e.line}: ${e.message}`).join(' ').slice(0, 600) }); continue; }
+    // EmmyLua API stubs (---@class plus empty function bodies, as generated
+    // for C# bindings) describe functions implemented elsewhere: generated.
+    if (files.at(-1).role === 'source' && /^\s*---@class\b/m.test(sourceText) && scanned.functions.length
+      && scanned.functions.every(fn => fn._end !== undefined && /^function\b[^(]*\([^)]*\)\s*end$/.test(sourceText.slice(fn._start, fn._end)))) files.at(-1).role = 'generated';
     units.push({ file, text: sourceText, ...scanned });
   }
 

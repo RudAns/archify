@@ -94,7 +94,7 @@ function unityScope(metadata, files, sources) {
     let json;
     try { json = JSON.parse(text(metadata.get(file))); } catch { diagnostics.push({ file, message: 'Invalid .asmref JSON; ignored.' }); continue; }
     const name = typeof json?.reference === 'string' ? nameOfRef(json.reference) : null;
-    if (name) roots.push({ dir: dirOf(file), name }); else diagnostics.push({ file, message: '.asmref target was not found among captured .asmdef files; ignored.' });
+    if (name && roots.some(r => r.name === name)) roots.push({ dir: dirOf(file), name }); else diagnostics.push({ file, message: '.asmref target was not found among captured .asmdef files; ignored.' });
   }
   roots.sort((a, b) => depth(b.dir) - depth(a.dir));
   // Predefined runtime assemblies see auto-referenced runtime asmdefs; editor-only

@@ -465,3 +465,30 @@ test('csharp: interface, abstract and null-conditional calls bind to declaration
   const calls = buildQuestion({ root, entry: 'Svc.cs', facts, question: 'What does Handle call?', symbol: 'Svc.Handle' }).calls;
   assert.equal(calls.records.find(r => r.fact.target?.name === 'Get').targetNavigation.status, 'valid');
 });
+
+test('csharp: .asmref folders join their target assembly; a managed method wins a tie with an extern import', t => {
+  const root = fixture(t, {
+    'ProjectSettings/ProjectVersion.txt': 'm_EditorVersion: 2022.3.0f1\n',
+    'Assets/Core/Core.asmdef': '{ "name": "Core" }',
+    'Assets/Core/Api.cs': [
+      'using System.Runtime.InteropServices;',
+      'namespace Core {',
+      '  public static class Api {',
+      '    [DllImport("native")] public static extern void push_bool(System.IntPtr L, bool b);',
+      '    public static void push_bool(System.IntPtr L, int b) { }',
+      '  }',
+      '}',
+    ].join('\n'),
+    'Assets/Extra/Extra.asmref': '{ "reference": "Core" }',
+    'Assets/Extra/Use.cs': 'namespace Core { class Use { void A() { Api.push_bool(default, true); } } }\n',
+    'Assets/Orphan/Orphan.asmref': '{ "reference": "Missing" }',
+    'Assets/Orphan/Lost.cs': 'class Lost { }\n',
+  });
+  const facts = capture(root);
+  const byName = Object.fromEntries(facts.languageScope.assemblies.map(a => [a.name, a]));
+  assert.equal(byName.Core.files, 2);
+  assert.ok(facts.languageScope.diagnostics.some(d => d.file === 'Assets/Orphan/Orphan.asmref' && /not found/.test(d.message)));
+  const call = facts.calls.find(c => c.file === 'Assets/Extra/Use.cs');
+  assert.equal(call.resolution, 'csharp-source-method');
+  assert.equal(call.target.line, 5);
+});

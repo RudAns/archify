@@ -53,7 +53,9 @@ Global functions, global tables and classes known by their global name are
 indexed from product sources only (files whose role is `source`, so test and
 generated files that stub globals are ignored). Besides `roles.test`, Lua files
 named `test_*`, `*_test`, `*_spec`, `*_regression` or `*Test`/`*Tests`, and
-files under `spec/` folders, are tests unless a product file loads them. When `lua.roots` is set, only
+files under `spec/` folders, are tests unless a product file loads them. EmmyLua API stubs
+(files with `---@class` annotations whose functions all have empty bodies, as
+generated for C# bindings) are `generated`. When `lua.roots` is set, only
 definitions inside the roots are candidates. Functions written as table fields
 (`{ handler = function() end }`) are not globals. A file-level local exported under a
 global name (`_G.X = f`, `_G["X"] = f`, `rawset(_G, "X", f)`, `app.Mvc = Mvc`)

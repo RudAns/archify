@@ -316,3 +316,16 @@ test('lua: multi-line strings and comments keep every function source range exac
   const fns = facts.functions.filter(fn => fn.file === 'src/text.lua');
   assert.deepEqual(fns.map(fn => [fn.name, fn.line, fn.endLine, fn.sourceRange?.line, fn.sourceRange?.endLine]), [['first', 10, 10, 10, 10], ['second', 11, 13, 11, 13]]);
 });
+
+test('lua: EmmyLua API stubs are generated and do not capture global calls', t => {
+  const root = fixture(t, {
+    'Src/API/NativeUtilWrap.lua': '---@class Native.Util\nlocal m = {}\n---@param x number\nfunction m.Shake(x) end\nm.Reset = function() end\nNative = Native or {}\nNative.Util = m\nreturn m\n',
+    'Src/Real.lua': '---@class Real\nlocal R = {}\nfunction R.Go() end\nfunction R.Run() R.Go() end\nreturn R\n',
+    'Src/Use.lua': 'Native.Util.Shake(1)\n',
+  });
+  const facts = capture(root, { lua: { roots: ['Src'] } });
+  const roles = Object.fromEntries(facts.files.map(f => [f.path, f.role]));
+  assert.equal(roles['Src/API/NativeUtilWrap.lua'], 'generated');
+  assert.equal(roles['Src/Real.lua'], 'source');
+  assert.equal(facts.calls.find(c => c.file === 'Src/Use.lua').resolution, 'unresolved');
+});
