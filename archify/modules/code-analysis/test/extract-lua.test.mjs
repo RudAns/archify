@@ -329,3 +329,16 @@ test('lua: EmmyLua API stubs are generated and do not capture global calls', t =
   assert.equal(roles['Src/Real.lua'], 'source');
   assert.equal(facts.calls.find(c => c.file === 'Src/Use.lua').resolution, 'unresolved');
 });
+
+test('lua: bare calls to a local or parameter never bind to another file\'s global', t => {
+  const root = fixture(t, {
+    'src/proto/text.lua': 'function format(s) end\nfunction resume(co) end\n',
+    'src/jit/profile.lua': 'local format = string.format\nlocal function run(co)\n  local resume = coroutine.resume\n  format("x")\n  resume(co)\nend\nlocal function each(fn) fn() end\nformat2 = format\n',
+    'src/other.lua': 'format("y")\n',
+  });
+  const rows = capture(root).calls.filter(c => c.file !== 'src/proto/text.lua').map(c => [c.file, c.line, c.resolution === 'unresolved' ? c.reason : c.target.file]);
+  assert.deepEqual(rows, [
+    ['src/jit/profile.lua', 4, 'no-local-function-binding'], ['src/jit/profile.lua', 5, 'no-local-function-binding'],
+    ['src/jit/profile.lua', 7, 'no-local-function-binding'], ['src/other.lua', 1, 'src/proto/text.lua'],
+  ]);
+});

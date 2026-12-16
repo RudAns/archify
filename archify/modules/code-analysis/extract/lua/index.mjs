@@ -12,7 +12,7 @@ import { lineIndex } from '../shared/positions.mjs';
 import { createHash } from 'node:crypto';
 
 export const id = 'lua';
-export const REVISION = 4;
+export const REVISION = 5;
 export const PARSER = 'archify-lua-scanner@1';
 const DEFAULT_EXTENSIONS = ['.lua', '.lua.txt', '.lua.bytes'];
 // Unity ignores hidden folders, folders ending in ~ (package Samples~) and cvs folders.
@@ -274,8 +274,9 @@ function bindLuaCalls(units, { loaders, factories, roots, roleOf, prefer }) {
             if (hit.length) { const before = hit.filter(fn => fn.line <= base.line); candidates = before.length ? [before.reduce((a, b) => (b.line > a.line ? b : a))] : hit; break; }
           }
           candidates ??= named(unit.file, [last]).filter(fn => !fn.tableField);
-          if (!candidates.length) candidates = preferred(globals.get(last) || []);
-          if (!candidates.length) { const alias = aliasOf(last); if (alias) candidates = named(alias.file, [alias.target]); }
+          // A name declared local in this file (local format = string.format) is not a global.
+          if (!candidates.length && !unit.anyLocals.has(last)) candidates = preferred(globals.get(last) || []);
+          if (!candidates.length && !unit.anyLocals.has(last)) { const alias = aliasOf(last); if (alias) candidates = named(alias.file, [alias.target]); }
         }
       } else if (call.receiver === 'qualified') {
         if (table === 'self') {

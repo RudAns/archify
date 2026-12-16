@@ -40,7 +40,8 @@ matches:
 
 - `f()`: the nearest local function of an enclosing function declared before
   the call, else a function `f` defined at file level in the same file, else
-  a unique global function `f` defined in another file;
+  a unique global function `f` defined in another file (never when `f` is a
+  local or parameter anywhere in the calling file);
 - `T.f()` / `T:f()`: `T.f` or `T:f` on a table or class of the same file, a
   required module's returned table, or a class or global table known by its
   global name (`app.Services.Get`), then up its `class()` base chain;

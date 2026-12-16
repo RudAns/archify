@@ -11,6 +11,7 @@ export function scanFile(text, loaders = ['require'], classFunctions = ['class']
   const classSet = new Set(classFunctions);
   const classes = []; // { lhs, local, name, base, line }
   const fileLocals = new Set(); // names declared `local` at file level
+  const anyLocals = new Set(); // names declared `local` anywhere in the file
   const aliases = []; // { name, target, line }: _G.X = Y, rawset(_G, "X", Y), a.b = Y with Y a file-level local
   const loads = [];
   const calls = [];
@@ -92,6 +93,11 @@ export function scanFile(text, loaders = ['require'], classFunctions = ['class']
         const literal = isP(k + 1, '(') && at(k + 2)?.type === 'string' ? at(k + 2) : at(k + 1)?.type === 'string' ? at(k + 1) : null;
         if (literal) loads.push({ kind: 'file', loader: t.value, specifier: literal.value, line: t.line, lazy: stack.length > 0 });
       }
+      if (t.value === 'local') {
+        // Every local name in the file: a bare call to one is never a global call.
+        if (isK(k + 1, 'function') && at(k + 2)?.type === 'id') anyLocals.add(at(k + 2).value);
+        else for (let j = k + 1; at(j)?.type === 'id'; j += 2) { anyLocals.add(at(j).value); if (!isP(j + 1, ',')) break; }
+      }
       if (t.value === 'local' && blocks.length === 0) {
         if (isK(k + 1, 'function') && at(k + 2)?.type === 'id') fileLocals.add(at(k + 2).value);
         else for (let j = k + 1; at(j)?.type === 'id'; j += 2) { fileLocals.add(at(j).value); if (!isP(j + 1, ',')) break; }
@@ -155,6 +161,8 @@ export function scanFile(text, loaders = ['require'], classFunctions = ['class']
         // { handler = function() end }: a table field, not a global definition.
         const tableField = !!name && !name.includes('.') && !name.includes(':') && isP(k - 1, '=') && braces.at(-1) === stack.length
           && (isP(k - 3, '{') || isP(k - 3, ',') || isP(k - 3, ';'));
+        // Parameters are locals too.
+        for (let p = k + 1; p < tokens.length && p < k + 64; p++) if (isP(p, '(')) { for (let q = p + 1; at(q) && !isP(q, ')'); q++) if (at(q).type === 'id') anyLocals.add(at(q).value); break; }
         const outer = stack.length ? [stack[stack.length - 1].fn.qualname] : [];
         const shortName = name ? name.split(/[.:]/).pop() : '(anonymous)';
         const fn = { _start: t.start, name: shortName, qualname: [...outer, name || `(anonymous@${t.line})`].join('/'), syntaxKind: name ? (isK(k - 1, 'local') ? 'localFunction' : 'function') : 'anonymous',
@@ -195,7 +203,7 @@ export function scanFile(text, loaders = ['require'], classFunctions = ['class']
     }
   }
   if (blocks.length) errors.push({ line: at(tokens.length - 1)?.line || 1, message: `${blocks.length} block(s) not closed with 'end'.` });
-  return { loads, calls, moduleName, classes, fileLocals, aliases, functions: functions.filter(fn => fn.endLine).map(({ named, ...fn }) => ({ ...fn, deepestLine: Math.min(Math.max(fn.deepestLine, fn.line), fn.endLine) })), errors };
+  return { loads, calls, moduleName, classes, fileLocals, anyLocals, aliases, functions: functions.filter(fn => fn.endLine).map(({ named, ...fn }) => ({ ...fn, deepestLine: Math.min(Math.max(fn.deepestLine, fn.line), fn.endLine) })), errors };
 
   function count() { const open = current(); if (open) open.fn.complexity += 1; }
   function bump(lineNo) { const open = current(); if (open && depth > open.fn.nesting) { open.fn.nesting = depth; open.fn.deepestLine = lineNo; } }
