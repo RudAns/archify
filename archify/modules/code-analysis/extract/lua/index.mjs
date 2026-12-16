@@ -20,6 +20,7 @@ const EXCLUDES = ['Library/**', 'Temp/**', 'Logs/**', '**/bin/**', '**/obj/**', 
 // Lua test files by naming convention (busted, luaunit, project-local
 // offline tests), on top of config.roles.test.
 const LUA_TEST_NAME = /(?:^test_|_test$|_spec$|_regression$|[a-z0-9]Tests?$)/;
+const NAMED_TEST = Symbol('named-test');
 const LUA_TEST_DIR = /(?:^|\/)(?:spec|specs)\//;
 export const isLuaTest = (file, extensions = DEFAULT_EXTENSIONS) => {
   const ext = extensions.filter(e => file.endsWith(e)).sort((a, b) => b.length - a.length)[0] || '';
@@ -60,7 +61,8 @@ export function extract(root, config) {
       catch { sourceText = bytes.toString('utf8'); parse_errors.push({ path: file, message: 'Lua source is neither UTF-8 nor GB18030; this file could not be decoded.' }); }
     }
     const baseRole = classifyRole(file, config.roles);
-    files.push({ path: file, sourceText, loc: lineCount(sourceText), role: baseRole !== 'source' ? baseRole : generated(file) ? 'generated' : isLuaTest(file, extensions) ? 'test' : baseRole });
+    files.push({ path: file, sourceText, loc: lineCount(sourceText), role: baseRole !== 'source' ? baseRole : generated(file) ? 'generated' : isLuaTest(file, extensions) ? 'test' : baseRole,
+      ...(baseRole === 'source' && !generated(file) && isLuaTest(file, extensions) ? { [NAMED_TEST]: true } : {}) });
     if (parse_errors.at(-1)?.path === file) continue;
     // Precompiled chunks (luac / LuaJIT bytecode) are not source.
     if (/^\x1bLua|^\x1bLJ/.test(sourceText)) { parse_errors.push({ path: file, message: 'Precompiled Lua bytecode; not analyzed.' }); continue; }
@@ -125,6 +127,14 @@ export function extract(root, config) {
       } else unresolved.external += 1;
       imports.push({ ...base, resolved: false });
     }
+  }
+  // A file named like a test that product code loads is product code
+  // (for example debug menus named *Test).
+  const byPath = new Map(files.map(file => [file.path, file]));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const load of imports) if (load.resolved && byPath.get(load.from)?.role === 'source' && byPath.get(load.to)?.[NAMED_TEST] && byPath.get(load.to).role !== 'source') { byPath.get(load.to).role = 'source'; changed = true; }
   }
   const roleOf = new Map(files.map(file => [file.path, file.role]));
   const bound = bindLuaCalls(units, { loaders, factories: options.factories || [], roots, roleOf, prefer: matcher(options.prefer || []) });
@@ -202,6 +212,11 @@ function bindLuaCalls(units, { loaders, factories, roots, roleOf, prefer }) {
     const key = fn.qualname.replace(':', '.');
     globals.set(key, [...(globals.get(key) || []), fn]);
   }
+  // Global names bound to a file-level local (_G.X = f, rawset(_G, "X", f),
+  // app.Mvc = Mvc): the local's function or table under the global name.
+  const aliases = new Map();
+  for (const unit of units) if (product(unit.file)) for (const alias of unit.aliases || []) aliases.set(alias.name, [...(aliases.get(alias.name) || []), { file: unit.file, target: alias.target, unit }]);
+  const aliasOf = name => { const list = preferred(aliases.get(name) || []); const keys = new Set(list.map(a => `${a.file}\0${a.target}`)); return keys.size === 1 ? list[0] : null; };
   // Classes from class("Name", Base): identity is (file, table variable).
   const classes = new Map(), classesByName = new Map();
   const classKey = (file, table) => `${file}\0${table}`;
@@ -221,7 +236,9 @@ function bindLuaCalls(units, { loaders, factories, roots, roleOf, prefer }) {
     if (target === null) return null;
     if (!chain.includes('.') && (unit.fileLocals.has(chain) || classes.has(classKey(unit.file, chain)) || byFile.get(unit.file)?.list.some(fn => fn.qualname.startsWith(`${chain}.`) || fn.qualname.startsWith(`${chain}:`)))) return tableOf(unit.file, chain);
     const known = preferred(classesByName.get(chain) || []);
-    return known.length === 1 ? known[0] : null;
+    if (known.length) return known.length === 1 ? known[0] : null;
+    const alias = aliasOf(chain);
+    return alias ? tableOf(alias.file, alias.target) : null;
   };
   const baseOf = cls => cls.base && cls.unit ? tableNamed(cls.unit, cls.base) : null;
   // Methods along the class chain, most derived first.
@@ -254,6 +271,7 @@ function bindLuaCalls(units, { loaders, factories, roots, roleOf, prefer }) {
           }
           candidates ??= named(unit.file, [last]).filter(fn => !fn.tableField);
           if (!candidates.length) candidates = preferred(globals.get(last) || []);
+          if (!candidates.length) { const alias = aliasOf(last); if (alias) candidates = named(alias.file, [alias.target]); }
         }
       } else if (call.receiver === 'qualified') {
         if (table === 'self') {

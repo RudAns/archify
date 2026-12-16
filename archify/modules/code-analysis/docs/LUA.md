@@ -53,9 +53,11 @@ Global functions, global tables and classes known by their global name are
 indexed from product sources only (files whose role is `source`, so test and
 generated files that stub globals are ignored). Besides `roles.test`, Lua files
 named `test_*`, `*_test`, `*_spec`, `*_regression` or `*Test`/`*Tests`, and
-files under `spec/` folders, are tests. When `lua.roots` is set, only
+files under `spec/` folders, are tests unless a product file loads them. When `lua.roots` is set, only
 definitions inside the roots are candidates. Functions written as table fields
-(`{ handler = function() end }`) are not globals. When several product files
+(`{ handler = function() end }`) are not globals. A file-level local exported under a
+global name (`_G.X = f`, `_G["X"] = f`, `rawset(_G, "X", f)`, `app.Mvc = Mvc`)
+is reachable under that name. When several product files
 define the same global, the call stays `ambiguous-binding` unless one of them
 matches `lua.prefer` (for example the framework file that defines `class`). A
 project's own

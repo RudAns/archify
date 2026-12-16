@@ -255,16 +255,16 @@ test('lua: test stubs and code outside lua.roots do not capture global calls; pr
 test('lua: *_test / *Test files are tests, roots exclude outside globals, table fields are not globals', t => {
   const root = fixture(t, {
     'Src/Fw.lua': 'function class(name, base) end\nfunction table.clear(t) end\n',
-    'Src/Map/LodOfflineTest.lua': 'function class(name) end\nfunction table.clear(t) end\n',
-    'Src/Map/object_behavior_test.lua': 'function CloseView() end\n',
+    'Src/Map/PathOfflineTest.lua': 'function class(name) end\nfunction table.clear(t) end\n',
+    'Src/Map/widget_test.lua': 'function CloseView() end\n',
     'docs/samples/stub.lua': 'function Vector3(x, y, z) end\n',
     'Src/Mail/MailConfig.lua': 'Mail = { { id = 1, handler = function(m) end }, { id = 2, handler = function(m) end } }\nfunction handler(e) end\n',
     'Src/Use.lua': 'class("A")\ntable.clear({})\nCloseView()\nVector3(0, 0, 0)\nhandler(1)\n',
   });
   const facts = capture(root, { lua: { roots: ['Src'] } });
   const roles = Object.fromEntries(facts.files.map(f => [f.path, f.role]));
-  assert.equal(roles['Src/Map/LodOfflineTest.lua'], 'test');
-  assert.equal(roles['Src/Map/object_behavior_test.lua'], 'test');
+  assert.equal(roles['Src/Map/PathOfflineTest.lua'], 'test');
+  assert.equal(roles['Src/Map/widget_test.lua'], 'test');
   assert.equal(roles['Src/Use.lua'], 'source');
   const rows = facts.calls.filter(c => c.file === 'Src/Use.lua').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : `${c.target.file}:${c.target.name}@${c.target.line}`]);
   assert.deepEqual(rows, [[1, 'Src/Fw.lua:class@1'], [2, 'Src/Fw.lua:clear@2'], [3, 'no-local-function-binding'], [4, 'no-local-function-binding'], [5, 'Src/Mail/MailConfig.lua:handler@2']]);
@@ -274,4 +274,21 @@ test('lua: *_test / *Test files are tests, roots exclude outside globals, table 
   const call = config => capture(root, { lua: { roots: ['Src'], ...config } }).calls.find(c => c.file === 'Src/Use.lua' && c.line === 1);
   assert.equal(call({}).reason, 'ambiguous-binding');
   assert.equal(call({ prefer: ['Src/Fw.lua'] }).target.file, 'Src/Fw.lua');
+});
+
+test('lua: globals exported through _G, rawset and table aliases; loaded *Test files stay product code', t => {
+  const root = fixture(t, {
+    'Src/Lang.lua': 'local _T = function(key) end\n_G._T = _T\nlocal function fmt(s) end\nrawset(_G, "Fmt", fmt)\n',
+    'Src/Mvc.lua': 'local Mvc = {}\nMvc.GetProxy = function(cls) end\nfunction Mvc.ShowView(name) end\napp = app or {}\napp.Mvc = Mvc\nreturn Mvc\n',
+    'Src/GM/Define.lua': 'local g = require("GM.DebugMenuTest")\n',
+    'Src/GM/DebugMenuTest.lua': 'return {}\n',
+    'Src/GM/PathOfflineTest.lua': 'return {}\n',
+    'Src/Use.lua': '_T("k")\nFmt("x")\napp.Mvc.GetProxy(1)\napp.Mvc.ShowView("v")\n',
+  });
+  const facts = capture(root, { lua: { roots: ['Src'] } });
+  const roles = Object.fromEntries(facts.files.map(f => [f.path, f.role]));
+  assert.equal(roles['Src/GM/DebugMenuTest.lua'], 'source');
+  assert.equal(roles['Src/GM/PathOfflineTest.lua'], 'test');
+  const rows = facts.calls.filter(c => c.file === 'Src/Use.lua').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : `${c.target.file}:${c.target.name}@${c.target.line}`]);
+  assert.deepEqual(rows, [[1, 'Src/Lang.lua:_T@1'], [2, 'Src/Lang.lua:fmt@3'], [3, 'Src/Mvc.lua:GetProxy@2'], [4, 'Src/Mvc.lua:ShowView@3']]);
 });
