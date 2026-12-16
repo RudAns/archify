@@ -187,3 +187,20 @@ test('csharp: standalone export writes schema-checked raw facts', async t => {
   assert.equal(facts.repository.language, 'csharp');
   assert.deepEqual(edges(facts), ['A.cs -> B.cs (B)']);
 });
+
+test('csharp: functions and complexity feed the complexity rule', t => {
+  const body = Array.from({ length: 26 }, (_, i) => `    if (x == ${i}) y++;`).join('\n');
+  const root = fixture(t, {
+    'Game.cs': `namespace G {\nclass Game {\n  public Game(int a) : base() { if (a > 0 && a < 9) { } }\n  public int Hp { get { return hp; } set { hp = value < 0 ? 0 : value; } }\n  public int Max => hp ?? 1;\n  void Big(int x) {\n${body}\n    int Local(int q) { foreach (var i in q) { } return 0; }\n  }\n}}\n`,
+  });
+  const facts = capture(root);
+  const rows = Object.fromEntries(facts.functions.map(fn => [fn.qualname, [fn.syntaxKind, fn.complexity, fn.nesting]]));
+  assert.deepEqual(rows, {
+    'Game.Game': ['constructor', 3, 1], 'Game.Hp.get': ['accessor', 1, 0], 'Game.Hp.set': ['accessor', 2, 0],
+    'Game.Max.get': ['accessor', 2, 0], 'Game.Big': ['method', 27, 0], 'Game.Big.Local': ['localFunction', 2, 1],
+  });
+  const findings = evaluateGraph(buildGraph(facts, loadConfig()), loadConfig(), facts);
+  const complex = findings.diagnostics.filter(f => f.code === 'complexity/function');
+  assert.equal(complex.length, 1);
+  assert.equal(complex[0].severity, 'warning');
+});

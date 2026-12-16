@@ -23,7 +23,9 @@ export function scanFile(text) {
   const types = [];
   const usings = [];
   const references = [];
-  const frames = []; // { kind: 'namespace'|'type'|'other', name, partial }
+  const frames = []; // { kind: 'namespace'|'type'|'property'|'function'|'other', name }
+  const functions = []; // { name, qualname, syntaxKind, line, start, end }
+  let pendingFunction = null;
   let fileNamespace = null;
   let pending = null; // type or namespace waiting for its body
   const at = k => tokens[k];
@@ -68,10 +70,20 @@ export function scanFile(text) {
     if (token.type !== 'id' && token.type !== 'punct') continue;
     const prev = at(k - 1);
     if (token.value === '{') {
-      if (pending) { frames.push(pending); pending = null; } else frames.push({ kind: 'other' });
+      if (pending) { frames.push(pending); pending = null; }
+      else if (pendingFunction) { pendingFunction.start = k; functions.push(pendingFunction); frames.push({ kind: 'function', name: pendingFunction.name, fn: pendingFunction }); pendingFunction = null; }
+      else if (top()?.kind === 'type' && prev && (prev.type === 'id' || prev.value === ']')) frames.push({ kind: 'property', name: prev.type === 'id' ? prev.value : 'this[]' });
+      else frames.push({ kind: 'other' });
       continue;
     }
-    if (token.value === '}') { frames.pop(); continue; }
+    if (token.value === '}') { const frame = frames.pop(); if (frame?.kind === 'function') frame.fn.end = k; continue; }
+    if (token.type === 'id' && (top()?.kind === 'type' || top()?.kind === 'property' || inFunction()) && !(prev && prev.type === 'punct' && ['.', '?.', '::'].includes(prev.value))) {
+      const head = functionHead(k);
+      if (head) {
+        if (head.arrow !== null) { functions.push({ ...head.fn, start: head.arrow, end: expressionEnd(head.arrow) }); }
+        else pendingFunction = head.fn;
+      }
+    }
     if (token.value === ';' && pending && pending.kind === 'type') { pending = null; continue; }
     if (token.type !== 'id') continue;
     if (prev && prev.type === 'punct' && ['.', '?.', '::'].includes(prev.value)) continue;
@@ -142,6 +154,66 @@ export function scanFile(text) {
     k = addReference(k) - 1;
   }
 
+  function top() { return frames[frames.length - 1]; }
+  function inFunction() { return frames.some(frame => frame.kind === 'function'); }
+  function owners() { return frames.filter(f => f.kind === 'type' || f.kind === 'property' || f.kind === 'function').map(f => f.name); }
+  // Index of the token after the balanced group opened at k.
+  function closeOf(k) {
+    const open = at(k).value, close = { '(': ')', '[': ']', '{': '}' }[open];
+    let depth = 0;
+    for (let j = k; j < tokens.length; j++) {
+      if (is(j, open)) depth += 1;
+      else if (is(j, close)) { depth -= 1; if (depth === 0) return j + 1; }
+    }
+    return tokens.length;
+  }
+  // End token of an expression body starting at '=>' (the terminating ';').
+  function expressionEnd(k) {
+    let depth = 0;
+    for (let j = k + 1; j < tokens.length; j++) {
+      const v = at(j).type === 'punct' ? at(j).value : null;
+      if (v === '(' || v === '[' || v === '{') depth += 1;
+      else if (v === ')' || v === ']' || v === '}') { if (depth === 0) return j; depth -= 1; }
+      else if (v === ';' && depth === 0) return j;
+    }
+    return tokens.length - 1;
+  }
+  // Recognizes a function head at identifier k: methods, constructors, local
+  // functions, accessors and expression-bodied properties.
+  function functionHead(k) {
+    const token = at(k), frame = top();
+    const prev = at(k - 1);
+    const qual = name => [...owners(), name].join('.');
+    if (frame.kind === 'property' && ['get', 'set', 'init', 'add', 'remove'].includes(token.value)) {
+      const fn = { name: `${frame.name}.${token.value}`, qualname: qual(token.value), syntaxKind: 'accessor', line: token.line };
+      if (is(k + 1, '{')) return { fn, arrow: null };
+      if (is(k + 1, '=>')) return { fn, arrow: k + 1 };
+      return null;
+    }
+    if (KEYWORDS.has(token.value) && token.value !== 'this') return null;
+    // Expression-bodied property: Type Name => expr;
+    if (frame.kind === 'type' && is(k + 1, '=>') && prev && (prev.type === 'id' || ['>', ']', '?'].includes(prev.value)) && !KEYWORDS.has(token.value)) {
+      return { fn: { name: `${token.value}.get`, qualname: qual(`${token.value}.get`), syntaxKind: 'accessor', line: token.line }, arrow: k + 1 };
+    }
+    let j = k + 1;
+    if (is(j, '<')) { const generic = arityAt(j); if (!generic.arity) return null; j = generic.next; }
+    if (!is(j, '(')) return null;
+    if (prev && (prev.value === 'new' || prev.value === 'operator' || (prev.type === 'punct' && !['>', ']', '?', '}', ';', '{', ')'].includes(prev.value)))) return null;
+    const inBody = frame.kind !== 'type';
+    // A local function needs a return type before its name.
+    if (inBody && !(prev && (prev.type === 'id' && !KEYWORDS.has(prev.value) || ['void', 'int', 'bool', 'string', 'float', 'double', 'long', 'object', 'byte', 'char', 'decimal', 'short', 'uint', 'ulong', 'ushort', 'sbyte', 'static', 'async', 'unsafe'].includes(prev.value) || ['>', ']', '?'].includes(prev.value)))) return null;
+    if (frame.kind === 'property') return null;
+    let after = closeOf(j);
+    // Constructor initializer or generic constraints before the body.
+    if (is(after, ':') && (is(after + 1, 'base') || is(after + 1, 'this')) && is(after + 2, '(')) after = closeOf(after + 2);
+    while (is(after, 'where')) { while (after < tokens.length && !is(after, '{') && !is(after, '=>') && !is(after, ';')) after += 1; }
+    const constructor = !inBody && frame.name === token.value;
+    const fn = { name: token.value, qualname: qual(token.value), syntaxKind: inBody ? 'localFunction' : constructor ? 'constructor' : 'method', line: token.line };
+    if (is(after, '{')) return { fn, arrow: null };
+    if (is(after, '=>')) return { fn, arrow: after };
+    return null;
+  }
+
   function declare(name, arity, partial, line, keyword) {
     const outer = enclosingTypes();
     const namespace = currentNamespace();
@@ -163,5 +235,35 @@ export function scanFile(text) {
   }
 
   if (frames.length) errors.push({ line: at(tokens.length - 1)?.line || 1, message: 'Unbalanced braces: a declaration was not closed.' });
-  return { namespaces: [...namespaces], types, usings, references, errors };
+  return { namespaces: [...namespaces], types, usings, references, errors, functions: measure(tokens, functions) };
+}
+
+// Cyclomatic complexity (1 + branch points) and block nesting per function,
+// excluding nested local functions, which are measured on their own. Lambdas
+// count toward their enclosing function.
+const BRANCH_WORDS = new Set(['if', 'while', 'for', 'foreach', 'case', 'catch', 'when']);
+function measure(tokens, functions) {
+  const sorted = functions.filter(fn => fn.end !== undefined && fn.end >= fn.start);
+  return sorted.map(fn => {
+    const children = sorted.filter(other => other !== fn && other.start > fn.start && other.end <= fn.end);
+    const inChild = k => children.some(child => k >= child.start - 1 && k <= child.end);
+    let complexity = 1, depth = 0, nesting = 0, deepestLine = fn.line;
+    for (let k = fn.start; k <= fn.end; k++) {
+      const token = tokens[k];
+      if (inChild(k)) continue;
+      if (token.type === 'id' && BRANCH_WORDS.has(token.value)) complexity += 1;
+      else if (token.type === 'punct') {
+        const next = tokens[k + 1];
+        if ((token.value === '&' || token.value === '|') && next?.value === token.value && next.start === token.start + 1) { complexity += 1; k += 1; }
+        else if (token.value === '?' && next && !(next.value === '?' && next.start === token.start + 1) && !['.', '[', ',', ')', '>', ']', ';', '='].includes(next.value)
+          && !(next.type === 'id' && ['=', ';', ',', ')', '{', '=>'].includes(tokens[k + 2]?.value))) complexity += 1;
+        else if (token.value === '?' && next?.value === '?' && next.start === token.start + 1) { complexity += 1; k += 1; }
+        else if (token.value === '{') { depth += 1; if (depth - 1 > nesting) { nesting = depth - 1; deepestLine = token.line; } }
+        else if (token.value === '}') depth -= 1;
+      }
+    }
+    const endLine = Math.max(fn.line, tokens[fn.end]?.line ?? fn.line);
+    return { name: fn.name, qualname: fn.qualname, syntaxKind: fn.syntaxKind, line: fn.line, endLine, complexity, nesting,
+      deepestLine: Math.min(Math.max(deepestLine, fn.line), endLine) };
+  });
 }

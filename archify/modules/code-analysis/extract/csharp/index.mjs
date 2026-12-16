@@ -11,7 +11,7 @@ import { projectScope, isMetadataFile } from './projects.mjs';
 import { resolveReferences } from './resolve.mjs';
 
 export const id = 'csharp';
-export const REVISION = 1;
+export const REVISION = 2;
 export const PARSER = 'archify-csharp-scanner@1';
 export const isCSharpSource = file => file.endsWith('.cs');
 // The default include list predates C#; keeping it unchanged keeps existing
@@ -71,6 +71,7 @@ export function extract(root, config) {
     repository: { ...describeRepository(root), language: id, adapter: PARSER, adapterRevision: REVISION },
     files, packageMarkers: [...metadata.keys()].filter(file => /\.(?:csproj|asmdef)$/i.test(file)).sort(),
     imports: resolved.imports, symbols: [], calls: [],
+    functions: units.flatMap(unit => unit.functions.map(fn => ({ file: unit.file, ...fn }))),
     ...(parse_errors.length ? { parse_errors } : {}),
     unresolved: resolved.unresolved,
     languageScope: {
@@ -87,6 +88,7 @@ export function extract(root, config) {
         'Source-only lexical index: namespaces, type declarations, using directives and dotted names. No semantic binding, overload resolution, inheritance lookup or type inference.',
         'Only the first branch of each #if group is scanned; no define symbols are evaluated.',
         'A name binds when exactly one analyzed type matches through enclosing types, enclosing namespaces, then using directives. Names that match no analyzed type (BCL, UnityEngine, NuGet) are not recorded. A member or local with the same name as an analyzed type can still produce an edge.',
+        'Functions are methods, constructors, local functions and accessors. Complexity is 1 plus each if/while/for/foreach/case/catch/when, &&, ||, ?: and ??; nesting is brace depth inside the body. Lambdas count toward their enclosing function; operators and explicit interface implementations are not measured.',
         'Reflection, string-based calls (SendMessage, Invoke), interpolation holes, and references from data files (scenes, prefabs, XAML) are not visible.',
         'Assemblies come from .csproj XML (no MSBuild evaluation), or Unity .asmdef/.asmref and predefined assemblies. Cross-assembly references without a declared reference are kept and listed in crossAssemblyReferences.',
       ],

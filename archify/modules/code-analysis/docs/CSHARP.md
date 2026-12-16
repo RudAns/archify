@@ -81,8 +81,23 @@ interop wrappers, so that they do not dominate the graph.
   (`SendMessage`, `Invoke`) and references from data files (Unity scenes and
   prefabs, XAML) are not visible.
 - `#elif`/`#else` branches are not scanned.
-- Functions, calls and complexity metrics are not collected yet (`calls` is
-  empty and no call model is recorded).
+- Calls are not collected yet (`calls` is empty and no call model is
+  recorded).
+
+## Function complexity
+
+`functions` lists methods, constructors, local functions and property/event
+accessors (`get`, `set`, `init`, `add`, `remove`, and expression-bodied
+properties as `Name.get`), with the same fields the other adapters record, so
+the `complexity/function` rule applies to C#.
+
+- Complexity is 1 plus each `if`, `while`, `for`, `foreach`, `case`, `catch`,
+  `when`, `&&`, `||`, conditional `?:` and `??`.
+- Nesting is the deepest brace depth inside the body.
+- Lambdas count toward their enclosing function; a local function is measured
+  on its own and excluded from its parent.
+- Operators, conversion operators, indexer accessors' signatures and explicit
+  interface implementations (`void IFoo.Bar()`) are not measured.
 
 ## Standalone export
 
