@@ -292,3 +292,27 @@ test('lua: globals exported through _G, rawset and table aliases; loaded *Test f
   const rows = facts.calls.filter(c => c.file === 'Src/Use.lua').map(c => [c.line, c.resolution === 'unresolved' ? c.reason : `${c.target.file}:${c.target.name}@${c.target.line}`]);
   assert.deepEqual(rows, [[1, 'Src/Lang.lua:_T@1'], [2, 'Src/Lang.lua:fmt@3'], [3, 'Src/Mvc.lua:GetProxy@2'], [4, 'Src/Mvc.lua:ShowView@3']]);
 });
+
+test('lua: multi-line strings and comments keep every function source range exact', t => {
+  const root = fixture(t, {
+    'src/text.lua': [
+      'local T = {}',
+      'local doc = [[',
+      'line one',
+      ']]',
+      '--[==[ block',
+      'comment ]==]',
+      'local s = "a\\',
+      'b" .. "c\\z',
+      '   d"',
+      'function T.first() return doc end',
+      'function T.second()',
+      '  return s',
+      'end',
+      'return T',
+    ].join('\r\n'),
+  });
+  const facts = capture(root);
+  const fns = facts.functions.filter(fn => fn.file === 'src/text.lua');
+  assert.deepEqual(fns.map(fn => [fn.name, fn.line, fn.endLine, fn.sourceRange?.line, fn.sourceRange?.endLine]), [['first', 10, 10, 10, 10], ['second', 11, 13, 11, 13]]);
+});
