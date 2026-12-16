@@ -238,7 +238,7 @@
     },
     "methodDeclarations": {
       "type": "array",
-      "description": "Java v6 source method declarations without bodies. They are navigation targets, not function complexity measurements.",
+      "description": "Java v6 and C# source method declarations without bodies (C#: interface, abstract and partial declarations). They are navigation targets, not function complexity measurements.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -641,6 +641,7 @@
               "cpp-direct-source",
               "csharp-source-method",
               "lua-source-function",
+              "csharp-declared-method",
               "unresolved"
             ]
           },
@@ -1100,6 +1101,7 @@
                   "cpp-direct-source",
                   "csharp-source-method",
                   "lua-source-function",
+                  "csharp-declared-method",
                   "java-compiler-source-method"
                 ]
               },

@@ -17,7 +17,7 @@ export const CALL_MODEL = 'csharp-source-lexical-v1';
 // decoded text used for scanning (BOM removed) as unit.text.
 export function bindCalls(units) {
   const methods = new Map(); // owner type key -> [{ file, fn }]
-  const functions = [];
+  const functions = [], methodDeclarations = [];
   for (const unit of units) {
     const position = lineIndex(unit.text);
     unit.position = position;
@@ -32,9 +32,21 @@ export function bindCalls(units) {
       functions.push(record);
       if ((fn.syntaxKind === 'method' || fn.syntaxKind === 'externMethod') && fn._owner && record.sourceRange) {
         if (!methods.has(fn._owner)) methods.set(fn._owner, []);
-        methods.get(fn._owner).push({ record, fn });
+        methods.get(fn._owner).push({ record, fn, unit });
       }
       fn._record = record;
+    }
+    // Bodiless declarations (interface, abstract, partial) are navigation targets.
+    for (const decl of unit.methodDeclarations || []) {
+      const start = position(decl.start), end = position(decl.end);
+      if (start.line !== decl.line || end.line !== decl.endLine) continue;
+      const record = { file: unit.file, name: decl.name, kind: decl.syntaxKind, line: decl.line, endLine: decl.endLine,
+        sourceRange: { line: start.line, column: start.column, endLine: end.line, endColumn: end.column,
+          sha256: createHash('sha256').update(unit.text.slice(decl.start, decl.end)).digest('hex') } };
+      methodDeclarations.push(record);
+      if (!decl.ownerKey) continue;
+      if (!methods.has(decl.ownerKey)) methods.set(decl.ownerKey, []);
+      methods.get(decl.ownerKey).push({ record, unit, fn: { name: decl.name, _ret: decl.returnHead ?? null, _static: !!decl.isStatic, _min: decl.minArity ?? 0, _max: decl.maxArity ?? 0, _typeArity: decl.typeArity ?? 0, syntaxKind: decl.syntaxKind }, declaration: true });
     }
   }
   // Type graph: base classes and the declared types of fields, properties,
@@ -73,7 +85,9 @@ export function bindCalls(units) {
       const candidates = (methods.get(level) || []).filter(m => m.fn.name === call.name && (!staticOnly || m.fn._static));
       if (!candidates.length) continue;
       named = true;
-      const fitting = candidates.filter(c => accepts(c.fn, call.argCount, call.typeArgs));
+      let fitting = candidates.filter(c => accepts(c.fn, call.argCount, call.typeArgs));
+      // A partial method's implementation wins over its declaration.
+      if (fitting.some(c => !c.declaration)) fitting = fitting.filter(c => !c.declaration || !fitting.some(o => !o.declaration && o.fn._min === c.fn._min && o.fn._max === c.fn._max));
       if (fitting.length === 1) return { hit: fitting[0] };
       // A managed wrapper next to an extern import of the same shape (ToLua's
       // lua_pushboolean(IntPtr, bool) beside the int import) is what source calls.
@@ -127,6 +141,7 @@ export function bindCalls(units) {
     }
     // The type of a value named `name` at the call: locals of the enclosing
     // functions, then members of the enclosing types and their bases.
+    const initOf = new Map(unit.declarations.filter(d => d.initStart !== undefined && d.fn).map(d => [d.initStart, d]));
     for (const call of unit.calls) {
       const start = unit.position(call.start), end = unit.position(call.end);
       const base = { file: unit.file, line: start.line, column: start.column, endLine: end.line, endColumn: end.column };
@@ -148,10 +163,16 @@ export function bindCalls(units) {
         const resolved = qualifierType(call, call.segments.slice(0, -1), call.reference?.bound);
         if (resolved.type) result = lookup(resolved.type, call, resolved.staticOnly);
       }
+      // var x = <this call>; takes the bound method's declared return type.
+      const init = initOf.get(call.start);
+      if (init && result.hit?.fn._ret != null) {
+        const returned = typeOfHead.get(result.hit.unit)?.get(result.hit.fn._ret);
+        if (returned) setLocal(init, returned);
+      }
       counts.total += 1;
-      if (result.hit) { counts.bound += 1; calls.push({ ...base, resolution: 'csharp-source-method', target: target(result.hit) }); }
+      if (result.hit) { counts.bound += 1; calls.push({ ...base, resolution: result.hit.declaration ? 'csharp-declared-method' : 'csharp-source-method', target: target(result.hit) }); }
       else calls.push({ ...base, resolution: 'unresolved', reason: result.reason });
     }
   }
-  return { functions, calls, counts };
+  return { functions, methodDeclarations, calls, counts };
 }

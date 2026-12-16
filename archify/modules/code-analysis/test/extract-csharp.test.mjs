@@ -423,3 +423,45 @@ test('csharp: calls bind through declared value types, base classes, type argume
   assert.equal(facts.calls.find(c => c.file === 'Game.cs' && c.line === 13).target.line, 7);
   assert.ok(facts.functions.some(f => f.name === 'lua_gettop' && f.syntaxKind === 'externMethod'));
 });
+
+test('csharp: interface, abstract and null-conditional calls bind to declarations', async t => {
+  const root = fixture(t, {
+    'Api.cs': [
+      'namespace S {',
+      '  public interface ILibrary { Item Get(int id); void Save(Item item); }',
+      '  public abstract class Job { public abstract void Run(); }',
+      '  public class Item { public void Touch() {} }',
+      '  public partial class Svc { partial void OnInit(); }',
+      '}',
+    ].join('\n'),
+    'Svc.cs': [
+      'namespace S {',
+      '  public partial class Svc {',
+      '    private readonly ILibrary _library;',
+      '    Job job;',
+      '    partial void OnInit() {}',
+      '    void Handle(int id) {',
+      '      var item = _library.Get(id);',
+      '      job.Run();',
+      '      _library?.Save(null);',
+      '      OnInit();',
+      '      item?.Touch();',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n'),
+  });
+  const facts = capture(root);
+  const rows = facts.calls.filter(c => c.file === 'Svc.cs').map(c => [c.line, c.resolution, c.target ? `${c.target.file}:${c.target.name}@${c.target.line}` : c.reason]);
+  assert.deepEqual(rows, [
+    [7, 'csharp-declared-method', 'Api.cs:Get@2'],
+    [8, 'csharp-declared-method', 'Api.cs:Run@3'],
+    [9, 'csharp-declared-method', 'Api.cs:Save@2'],
+    [10, 'csharp-source-method', 'Svc.cs:OnInit@5'],
+    [11, 'csharp-source-method', 'Api.cs:Touch@4'],
+  ]);
+  assert.deepEqual(facts.methodDeclarations.map(d => [d.name, d.kind]).sort(), [['Get', 'interfaceMethodDeclaration'], ['OnInit', 'methodDeclaration'], ['Run', 'methodDeclaration'], ['Save', 'interfaceMethodDeclaration']]);
+  const { buildQuestion } = await import('../lib/explain.mjs');
+  const calls = buildQuestion({ root, entry: 'Svc.cs', facts, question: 'What does Handle call?', symbol: 'Svc.Handle' }).calls;
+  assert.equal(calls.records.find(r => r.fact.target?.name === 'Get').targetNavigation.status, 'valid');
+});

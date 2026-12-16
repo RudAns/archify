@@ -159,7 +159,7 @@ export function questionCallNavigator({ facts, inspect, entry, capturedRangeMode
       const measured = traitDeclaration
         ? (facts.traits || []).flatMap(trait => trait.methods).filter(method => method.file === file && method.name === target.name && method.line === target.line && method.column === target.column)
         : (facts.functions || []).filter(fn => fn.file === file && fn.name === target.name && fn.sourceRange?.line === target.line && fn.sourceRange?.column === target.column);
-      const abstractDeclarations = record.fact.resolution === 'java-compiler-source-method'
+      const abstractDeclarations = ['java-compiler-source-method', 'csharp-declared-method'].includes(record.fact.resolution)
         ? (facts.methodDeclarations || []).filter(declaration => declaration.file === file && declaration.name === target.name
           && declaration.sourceRange?.line === target.line && declaration.sourceRange?.column === target.column) : [];
       const candidates = [...measured, ...abstractDeclarations];

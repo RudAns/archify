@@ -32,7 +32,8 @@ export function scanFile(text) {
   let declHeadAt = -1;
   let lastHead = null; // qualname of the latest function head (its parameters follow)
   let parenDepth = 0; const parenStack = [];
-  const declarations = []; // { name, typeHead, scope: 'member'|'local', owner, fn } // token index where the current expression-bodied member ends
+  const declarations = []; // { name, typeHead, scope: 'member'|'local', owner, fn }
+  const methodDeclarations = []; // bodiless methods: { name, line, endLine, start, end, ownerKey, isStatic, minArity, maxArity, typeArity, syntaxKind } // token index where the current expression-bodied member ends
   let pendingFunction = null;
   let fileNamespace = null;
   let pending = null; // type or namespace waiting for its body
@@ -95,7 +96,8 @@ export function scanFile(text) {
       const head = functionHead(k);
       if (head) { declHeadAt = k; lastHead = head.fn.qualname; }
       if (head) {
-        if (head.extern !== undefined) functions.push({ ...head.fn, start: head.extern, end: head.extern });
+        if (head.declaration !== undefined) methodDeclarations.push({ ...head.fn, start: tokens[head.fn.nameIndex].start, end: tokens[head.declaration].start + 1, endLine: tokens[head.declaration].line });
+        else if (head.extern !== undefined) functions.push({ ...head.fn, start: head.extern, end: head.extern });
         else if (head.arrow !== null) { const end = expressionEnd(head.arrow); functions.push({ ...head.fn, start: head.arrow, end }); arrowUntil = Math.max(arrowUntil, end); }
         else pendingFunction = head.fn;
       }
@@ -107,6 +109,12 @@ export function scanFile(text) {
       // base.M(), f().M(), a[i].M(). Plain chains are recorded by addReference.
       const owner = at(k - 2);
       if (!(owner?.type === 'id' && !['this', 'base'].includes(owner.value))) recordCall(k, k, [token.value], owner?.value === 'this' ? 'this' : owner?.value === 'base' ? 'base' : 'expression', null);
+      else if (chainHasConditional(k)) {
+        // a?.M() / a.b?.M(): name chains with null-conditional access.
+        let head = k; const segments = [token.value];
+        while ((is(head - 1, '.') || is(head - 1, '?.')) && isId(head - 2) && !KEYWORDS.has(at(head - 2).value)) { head -= 2; segments.unshift(at(head).value); }
+        if (!(is(head - 1, '.') || is(head - 1, '?.'))) recordCall(head, k, segments, 'qualified', null);
+      }
       continue;
     }
 
@@ -150,7 +158,7 @@ export function scanFile(text) {
       let m = k - 1, partial = false;
       while (m >= 0 && at(m).type === 'id' && MODIFIERS.has(at(m).value)) { if (at(m).value === 'partial') partial = true; m -= 1; }
       declare(nameToken.value, arity.arity, partial, nameToken.line, at(j).value === 'record' ? 'record' : at(j).value, !!nameToken.cond);
-      pending = { kind: 'type', name: nameToken.value, enum: at(j).value === 'enum', key: types.at(-1).key };
+      pending = { kind: 'type', name: nameToken.value, enum: at(j).value === 'enum', interface: at(j).value === 'interface', key: types.at(-1).key };
       if (is(arity.next, ':') && isId(arity.next + 1) && !is(arity.next + 2, '::')) types.at(-1).baseHead = arity.next + 1;
       k = arity.next - 1;
       continue;
@@ -212,8 +220,21 @@ export function scanFile(text) {
   }
   // Remembers the declared type of a field, property, parameter or local so
   // that calls on it (value.M()) can be bound by that type.
+  // Head token of the type name that ends at index end (A.B, A<…>, A?), or null.
+  function typeHeadBefore(end) {
+    if (is(end, '?')) end -= 1;
+    if (is(end, '>')) {
+      let depth = 0, j = end;
+      for (; j >= 0 && j > end - 200; j--) { if (is(j, '>')) depth += 1; else if (is(j, '<')) { depth -= 1; if (depth === 0) break; } }
+      end = j - 1;
+    }
+    if (!isId(end) || KEYWORDS.has(at(end).value) || CONTEXTUAL.has(at(end).value)) return null;
+    let j = end;
+    while ((is(j - 1, '.') || is(j - 1, '::')) && isId(j - 2)) j -= 2;
+    return j;
+  }
   function recordDeclaration(k, next) {
-    let typeHead = null;
+    let typeHead = null, initCall = null;
     const prev = at(k - 1);
     if (prev.type === 'id' && (prev.value === 'var' || prev.value === 'dynamic')) {
       if (prev.value === 'var' && is(next, '=') && is(next + 1, 'new') && isId(next + 2)) typeHead = next + 2;
@@ -224,26 +245,20 @@ export function scanFile(text) {
           declarations.push({ name: at(k).value, typeHead: null, chain: chain.segments, chainHead: next + 1, scope: 'local', owner: ownerKey(), fn: enclosingFunctions()[0] ?? lastHead });
           return;
         }
+        // var x = f(…); / var x = a.M(…);  typed later from the bound method's return type.
+        initCall = next + 1;
       }
-    } else {
-      let end = k - 1;
-      if (is(end, '?')) end -= 1;
-      if (is(end, '>')) {
-        let depth = 0, j = end;
-        for (; j >= 0 && j > end - 200; j--) { if (is(j, '>')) depth += 1; else if (is(j, '<')) { depth -= 1; if (depth === 0) break; } }
-        end = j - 1;
-      }
-      if (isId(end) && !KEYWORDS.has(at(end).value)) {
-        let j = end;
-        while ((is(j - 1, '.') || is(j - 1, '::')) && isId(j - 2)) j -= 2;
-        typeHead = j;
-      }
-    }
+    } else typeHead = typeHeadBefore(k - 1);
+    if (initCall !== null && inFunction()) { declarations.push({ name: at(k).value, typeHead: null, initStart: at(initCall).start, scope: 'local', owner: ownerKey(), fn: enclosingFunctions()[0] ?? lastHead }); return; }
     if (typeHead === null) return;
     const local = inFunction() || k <= arrowUntil;
     const param = !local && parenDepth > 0;
     declarations.push({ name: at(k).value, typeHead, scope: local || param ? 'local' : 'member', owner: ownerKey(),
       fn: local ? (enclosingFunctions()[0] ?? lastHead) : param ? lastHead : null });
+  }
+  function chainHasConditional(k) {
+    for (let j = k - 1; j > 0 && (is(j, '.') || is(j, '?.')) && isId(j - 1); j -= 2) if (is(j, '?.')) return true;
+    return false;
   }
   function ownerKey() { for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'type') return frames[i].key; return null; }
   function ownerKeys() { const keys = []; for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'type') keys.push(frames[i].key); return keys; }
@@ -352,10 +367,12 @@ export function scanFile(text) {
     while (is(after, 'where')) { while (after < tokens.length && !is(after, '{') && !is(after, '=>') && !is(after, ';')) after += 1; }
     const constructor = !inBody && frame.name === token.value;
     const fn = { name: token.value, qualname: qual(token.value), syntaxKind: inBody ? 'localFunction' : constructor ? 'constructor' : 'method', line: token.line,
-      nameIndex: k, ownerKey: ownerKey(), isStatic: hasModifier(k, 'static'), typeArity: is(k + 1, '<') ? arityAt(k + 1).arity : 0, ...paramArity(j) };
+      nameIndex: k, ownerKey: ownerKey(), isStatic: hasModifier(k, 'static'), returnHead: constructor ? null : typeHeadBefore(k - 1), typeArity: is(k + 1, '<') ? arityAt(k + 1).arity : 0, ...paramArity(j) };
     if (is(after, '{')) return { fn, arrow: null };
     // extern methods (DllImport) have no body but are call targets.
     if (is(after, ';') && !inBody && hasModifier(k, 'extern')) return { fn: { ...fn, syntaxKind: 'externMethod' }, arrow: null, extern: after };
+    // Interface, abstract and partial method declarations: call targets without a body.
+    if (is(after, ';') && !inBody && !constructor) return { fn: { ...fn, syntaxKind: frame.interface ? 'interfaceMethodDeclaration' : 'methodDeclaration' }, arrow: null, declaration: after };
     if (is(after, '=>')) return { fn, arrow: after };
     return null;
   }
@@ -391,7 +408,7 @@ export function scanFile(text) {
   }
 
   if (frames.length) errors.push({ line: at(tokens.length - 1)?.line || 1, message: 'Unbalanced braces: a declaration was not closed.' });
-  return { namespaces: [...namespaces], types, usings, references, errors, functions: measure(tokens, functions), calls, declaredNames, declarations };
+  return { namespaces: [...namespaces], types, usings, references, errors, functions: measure(tokens, functions), calls, declaredNames, declarations, methodDeclarations };
 }
 
 // Cyclomatic complexity (1 + branch points) and block nesting per function,
@@ -424,6 +441,6 @@ function measure(tokens, functions) {
       deepestLine: Math.min(Math.max(deepestLine, fn.line), endLine),
       // Internal fields for call binding and source ranges; index.mjs strips them.
       _start: tokens[fn.nameIndex].start, _end: last.start + (last.type === 'punct' || last.type === 'id' ? last.value.length : 1),
-      _owner: fn.ownerKey ?? null, _static: !!fn.isStatic, _min: fn.minArity ?? 0, _max: fn.maxArity ?? 0, _typeArity: fn.typeArity ?? 0 };
+      _ret: fn.returnHead ?? null, _owner: fn.ownerKey ?? null, _static: !!fn.isStatic, _min: fn.minArity ?? 0, _max: fn.maxArity ?? 0, _typeArity: fn.typeArity ?? 0 };
   });
 }

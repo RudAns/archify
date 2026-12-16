@@ -82,6 +82,7 @@ const RESOLUTION_MODELS = new Map([
   ['cpp-direct-source', ['cpp', 1, 'requires the C/C++ source-direct model']],
   ['csharp-source-method', ['csharp', 1, 'requires the C# source-lexical model']],
   ['lua-source-function', ['lua', 1, 'requires the Lua source-lexical model']],
+  ['csharp-declared-method', ['csharp', 1, 'requires the C# source-lexical model']],
 ]);
 
 function rawFactsErrors(data, report) {
@@ -239,7 +240,7 @@ function functionRangeErrors(data, sourceTexts, model, add) {
 }
 
 function methodDeclarationErrors(data, sourceTexts, model, add) {
-  if (data.methodDeclarations && model.java < 6) add('/methodDeclarations', 'requires the Java v6 compiler binding model');
+  if (data.methodDeclarations && model.java < 6 && model.csharp < 1) add('/methodDeclarations', 'requires the Java v6 compiler binding model or the C# source model');
   const seen = new Set();
   for (const [i, declaration] of (data.methodDeclarations || []).entries()) {
     const at = `/methodDeclarations/${i}`;
@@ -414,7 +415,7 @@ function callTargetErrors(call, at, context) {
   if (!validPoint(targetFile, call.target)) add(`${at}/target`, 'target must lie inside captured source');
   // A trait candidate points at a declaration, which need not be a measured function.
   if (traitCandidate) return;
-  const abstractMethod = model.java >= 6 && call.resolution === 'java-compiler-source-method'
+  const abstractMethod = ((model.java >= 6 && call.resolution === 'java-compiler-source-method') || (model.csharp >= 1 && call.resolution === 'csharp-declared-method'))
     && methodDeclarationPoints.has(pointKey(targetFile, call.target));
   if ((model.py || model.java || model.go || model.rust || model.c || model.cpp || model.csharp || model.lua) && !functionPoints.has(pointKey(targetFile, call.target)) && !abstractMethod) add(`${at}/target`, 'must match a captured definition start');
   if (!functionStarts.has(JSON.stringify([targetFile, call.target.name, call.target.line])) && !abstractMethod) add(`${at}/target`, 'target must reference a recorded function in its target file');

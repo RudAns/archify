@@ -88,7 +88,7 @@ export function extract(root, config) {
     repository: { ...describeRepository(root), language: id, adapter: PARSER, adapterRevision: REVISION },
     files, packageMarkers: [...metadata.keys()].filter(file => /\.(?:csproj|asmdef)$/i.test(file)).sort(),
     imports: resolved.imports, symbols: [], calls: bound.calls,
-    functions: bound.functions,
+    functions: bound.functions, methodDeclarations: bound.methodDeclarations,
     ...(parse_errors.length ? { parse_errors } : {}),
     unresolved: resolved.unresolved,
     languageScope: {
