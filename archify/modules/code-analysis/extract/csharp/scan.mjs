@@ -108,6 +108,8 @@ export function scanFile(text) {
       // A member invoked on something other than a plain name chain: this.M(),
       // base.M(), f().M(), a[i].M(). Plain chains are recorded by addReference.
       const owner = at(k - 2);
+      // string.IsNullOrEmpty(), int.Parse(): a keyword alias of a BCL type.
+      if (owner?.type === 'id' && BUILTIN_TYPES.has(owner.value) && is(k - 1, '.') && !(is(k - 3, '.') || is(k - 3, '?.'))) { recordCall(k - 2, k, [owner.value, token.value], 'qualified', null); continue; }
       if (!(owner?.type === 'id' && !['this', 'base'].includes(owner.value))) recordCall(k, k, [token.value], owner?.value === 'this' ? 'this' : owner?.value === 'base' ? 'base' : 'expression', null);
       else if (chainHasConditional(k)) {
         // a?.M() / a.b?.M(): name chains with null-conditional access.

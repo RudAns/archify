@@ -492,3 +492,34 @@ test('csharp: .asmref folders join their target assembly; a managed method wins 
   assert.equal(call.resolution, 'csharp-source-method');
   assert.equal(call.target.line, 5);
 });
+
+test('csharp: calls through keyword aliases (string.IsNullOrEmpty) are recorded like System.String calls', t => {
+  const root = fixture(t, {
+    'A.cs': 'class A {\n  void M(string s) {\n    if (string.IsNullOrEmpty(s)) { }\n    var n = int.Parse(s);\n    System.String.IsNullOrEmpty(s);\n  }\n}\n',
+  });
+  const rows = capture(root).calls.map(c => [c.line, c.column, c.resolution, c.reason]);
+  assert.deepEqual(rows, [[3, 9, 'unresolved', 'unsupported-callee'], [4, 13, 'unresolved', 'unsupported-callee'], [5, 5, 'unresolved', 'unsupported-callee']]);
+});
+
+test('csharp: legacy projects match Compile items case-insensitively and literally; Library is a cache only in Unity', t => {
+  const root = fixture(t, {
+    'Library/Lib.csproj': [
+      '<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">',
+      '  <PropertyGroup><AssemblyName>Lib</AssemblyName></PropertyGroup>',
+      '  <ItemGroup>',
+      '    <Compile Include="Mail\\SmtpInfo.cs" />',
+      '    <Compile Include="UI\\PageSelector{T}.cs" />',
+      '    <Compile Include="Core.cs" />',
+      '  </ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+    'Library/Mail/SMTPInfo.cs': 'namespace Lib { public class SmtpInfo { } }\n',
+    'Library/UI/PageSelector{T}.cs': 'namespace Lib { public class PageSelector<T> { } }\n',
+    'Library/Core.cs': 'namespace Lib { class Core { SmtpInfo s; PageSelector<int> p; } }\n',
+  });
+  const facts = capture(root);
+  assert.equal(facts.files.filter(f => f.path.startsWith('Library/') && f.path.endsWith('.cs')).length, 3);
+  const lib = facts.languageScope.assemblies.find(a => a.name === 'Lib');
+  assert.equal(lib.files, 3);
+  assert.equal(facts.languageScope.crossAssemblyReferenceCount, 0);
+});

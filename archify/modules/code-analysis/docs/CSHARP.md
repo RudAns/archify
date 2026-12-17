@@ -55,7 +55,7 @@ recorded.
 | Layout | When | Assemblies |
 |---|---|---|
 | `unity` | `ProjectSettings/ProjectVersion.txt` and sources under `Assets/` or `Packages/` | `.asmdef` (`references` by name or `GUID:` through `.asmdef.meta`) and `.asmref`; other files under `Assets/` go to `Assembly-CSharp`, with `-firstpass` for `Plugins/`, `Standard Assets/` and `Pro Standard Assets/`, and `-Editor` for `Editor/` folders. Generated `.csproj`/`.sln` files are ignored. |
-| `dotnet` | any captured `.csproj` | Each `.csproj` is one assembly, read as XML without MSBuild evaluation. SDK-style projects own the `.cs` files under their folder (honouring `<Compile Remove>`); legacy projects use their `<Compile Include>` list. `ProjectReference` is transitive. |
+| `dotnet` | any captured `.csproj` | Each `.csproj` is one assembly, read as XML without MSBuild evaluation. SDK-style projects own the `.cs` files under their folder (honouring `<Compile Remove>`); legacy projects use their `<Compile Include>` list, matched case-insensitively with only `*`, `?` and `**` as wildcards (braces are literal, as in `PageSelector{T}.cs`). `ProjectReference` is transitive. |
 | `loose` | neither | One assembly. |
 
 In a Unity project only `Assets/` and `Packages/` are analyzed, as Unity
@@ -81,8 +81,9 @@ assemblies may still be reached through references the index cannot resolve
 (for example `GUID:` references to packages in `Library/PackageCache`), so
 those stay a reported fallback.
 
-`bin/`, `obj/`, `.vs/` and Unity's `Library/`, `Temp/`, `Logs/` and
-`UserSettings/` are never analyzed, nor folders Unity ignores: hidden folders
+`bin/`, `obj/` and `.vs/` are never analyzed; in a Unity project (a
+`ProjectSettings/ProjectVersion.txt` at the analyzed root) neither are the
+`Library/`, `Temp/`, `Logs/` and `UserSettings/` caches, nor folders Unity ignores: hidden folders
 (`.name`), folders ending in `~` (package `Samples~`, `Documentation~`) and
 `cvs` folders. An imported sample copy under `Assets/Samples/` is analyzed. `*.g.cs`, `*.g.i.cs`, `*.Designer.cs`,
 `*.generated.cs` and `*.AssemblyInfo.cs` files are classified as generated and
@@ -150,7 +151,14 @@ when the name leaves one candidate:
 
 Candidates are filtered by argument count, honouring optional and `params`
 parameters, and by explicit type arguments (`Get<T>()`); argument types are
-not compared, so overloads with the same count stay `ambiguous-binding`. A call
+not compared, so overloads with the same count stay `ambiguous-binding`. Overloads
+declared in a base class outside the analyzed sources are not visible: in
+`class Buffer : MemoryStream { void WriteByte(string s) {} }`, a call
+`b.WriteByte((byte)1)` binds to the local `WriteByte(string)` although the
+compiler picks `MemoryStream.WriteByte(byte)`. Treating every type with an
+external base as unbindable would drop most Unity bindings (`MonoBehaviour`
+bases: 84 % of bound calls in BoatAttack, 11 % in MaterialDesignInXamlToolkit,
+about 2 % in Jellyfin), so these calls stay bound. A call
 through a declared type names the declaration in that type or its bases; a
 `virtual`, `override` or interface call may run another implementation at run
 time. When the only candidate is a bodiless declaration (an interface or

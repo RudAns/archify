@@ -1,6 +1,7 @@
 // C# source adapter: file-level dependencies from a lightweight lexer and a
 // declaration/reference index. Pure JavaScript, no .NET SDK, no MSBuild, no
 // Unity editor; analyzed code is never executed. See docs/CSHARP.md.
+import fs from 'node:fs';
 import path from 'node:path';
 import { listFiles, snapshotFiles, classifyRole, lineCount } from '../shared/files.mjs';
 import { matcher } from '../shared/glob.mjs';
@@ -12,7 +13,7 @@ import { resolveReferences } from './resolve.mjs';
 import { bindCalls, CALL_MODEL } from './calls.mjs';
 
 export const id = 'csharp';
-export const REVISION = 3;
+export const REVISION = 4;
 export const PARSER = 'archify-csharp-scanner@1';
 export const isCSharpSource = file => file.endsWith('.cs');
 // The default include list predates C#; keeping it unchanged keeps existing
@@ -21,12 +22,17 @@ export const isCSharpSource = file => file.endsWith('.cs');
 export const csharpInclude = include => [...(include || ['**/*']), ...((include || []).includes('**/*.cs') ? [] : ['**/*.cs'])];
 export const detect = (root, config, files = listFiles(root, config)) => files.some(isCSharpSource);
 export const countSources = (root, config, files = listFiles(root, config)) => files.filter(isCSharpSource).length;
-export const fallbackCount = (root, config) => listFiles(root, { ...config, include: csharpInclude(config.include), exclude: [...(config.exclude || []), ...CSHARP_EXCLUDES] }).filter(isCSharpSource).length;
+export const fallbackCount = (root, config) => listFiles(root, { ...config, include: csharpInclude(config.include), exclude: [...(config.exclude || []), ...excludesFor(root)] }).filter(isCSharpSource).length;
 
 // Build output and Unity caches are never analyzed C# sources.
-export const CSHARP_EXCLUDES = ['**/bin/**', '**/obj/**', 'Library/**', 'Temp/**', 'Logs/**', 'UserSettings/**', '**/.vs/**',
+export const CSHARP_EXCLUDES = ['**/bin/**', '**/obj/**', '**/.vs/**',
   // Unity ignores hidden folders, folders ending in ~ (package Samples~, Documentation~) and cvs folders.
   '**/.*/**', '**/*~/**', '**/cvs/**'];
+// Unity's cache folders at the project root; only in a Unity project, since a
+// .NET solution may have source folders named Library or Logs.
+const UNITY_CACHES = ['Library/**', 'Temp/**', 'Logs/**', 'UserSettings/**'];
+export const unityRoot = root => fs.existsSync(path.join(root, 'ProjectSettings', 'ProjectVersion.txt'));
+const excludesFor = root => [...CSHARP_EXCLUDES, ...(unityRoot(root) ? UNITY_CACHES : [])];
 const GENERATED = ['**/*.g.cs', '**/*.g.i.cs', '**/*.Designer.cs', '**/*.designer.cs', '**/*.generated.cs', '**/*.AssemblyInfo.cs'];
 
 export function extract(root, config) {
@@ -39,7 +45,7 @@ export function extract(root, config) {
     });
   }
   const included = matcher(csharpInclude(config.include));
-  const exclude = [...(config.exclude || []), ...CSHARP_EXCLUDES];
+  const exclude = [...(config.exclude || []), ...excludesFor(root)];
   const captured = snapshotFiles(root, { ...config, exclude, include: [...csharpInclude(config.include), '**/*.csproj', '**/*.asmdef', '**/*.asmref', '**/*.asmdef.meta', 'ProjectSettings/ProjectVersion.txt'] },
     file => (included(file) && isCSharpSource(file)) || isMetadataFile(file));
   const metadata = new Map([...captured].filter(([file]) => isMetadataFile(file)));

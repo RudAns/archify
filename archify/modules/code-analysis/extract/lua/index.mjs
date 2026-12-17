@@ -3,6 +3,8 @@
 // and analyzed code is never executed. Module paths are resolved the way
 // package.path / custom loaders usually map them ("a.b.c" -> a/b/c.lua under a
 // root), which is a heuristic: loaders are configurable at runtime. See docs/LUA.md.
+import fs from 'node:fs';
+import path from 'node:path';
 import { listFiles, snapshotFiles, classifyRole, lineCount } from '../shared/files.mjs';
 import { matcher } from '../shared/glob.mjs';
 import { describeRepository } from '../shared/git.mjs';
@@ -16,7 +18,7 @@ export const REVISION = 6;
 export const PARSER = 'archify-lua-scanner@1';
 const DEFAULT_EXTENSIONS = ['.lua', '.lua.txt', '.lua.bytes'];
 // Unity ignores hidden folders, folders ending in ~ (package Samples~) and cvs folders.
-const EXCLUDES = ['Library/**', 'Temp/**', 'Logs/**', '**/bin/**', '**/obj/**', '**/.*/**', '**/*~/**', '**/cvs/**'];
+const EXCLUDES = ['**/bin/**', '**/obj/**', '**/.*/**', '**/*~/**', '**/cvs/**'];
 // Lua test files by naming convention (busted, luaunit, project-local
 // offline tests), on top of config.roles.test.
 const LUA_TEST_NAME = /(?:^test_|_test$|_spec$|_regression$|[a-z0-9]Tests?$)/;
@@ -28,12 +30,15 @@ export const isLuaTest = (file, extensions = DEFAULT_EXTENSIONS) => {
   const base = file.slice(file.lastIndexOf('/') + 1, file.length - ext.length);
   return LUA_TEST_NAME.test(base) || LUA_TEST_DIR.test(file);
 };
+// Unity caches only in a Unity project (a Lua tree may have a Library folder).
+const UNITY_CACHES = ['Library/**', 'Temp/**', 'Logs/**'];
+const excludesFor = root => [...EXCLUDES, ...(fs.existsSync(path.join(root, 'ProjectSettings', 'ProjectVersion.txt')) ? UNITY_CACHES : [])];
 const extensionsOf = config => config.lua?.extensions || DEFAULT_EXTENSIONS;
 export const isLuaSource = (file, extensions = DEFAULT_EXTENSIONS) => extensions.some(ext => file.endsWith(ext));
 export const luaInclude = (include, extensions = DEFAULT_EXTENSIONS) => [...(include || ['**/*']), ...extensions.map(ext => `**/*${ext}`).filter(g => !(include || []).includes(g))];
 export const detect = (root, config, files = listFiles(root, config)) => files.some(file => isLuaSource(file, extensionsOf(config)));
 export const countSources = (root, config, files = listFiles(root, config)) => files.filter(file => isLuaSource(file, extensionsOf(config))).length;
-export const fallbackCount = (root, config) => listFiles(root, { ...config, include: luaInclude(config.include, extensionsOf(config)), exclude: [...(config.exclude || []), ...EXCLUDES] })
+export const fallbackCount = (root, config) => listFiles(root, { ...config, include: luaInclude(config.include, extensionsOf(config)), exclude: [...(config.exclude || []), ...excludesFor(root)] })
   .filter(file => isLuaSource(file, extensionsOf(config))).length;
 
 export function extract(root, config) {
@@ -50,7 +55,7 @@ export function extract(root, config) {
   const loaders = options.loaders || ['require'];
   const roots = (options.roots || []).map(r => r.replace(/\\/g, '/').replace(/\/+$/, ''));
   const included = matcher(luaInclude(config.include, extensions));
-  const captured = snapshotFiles(root, { ...config, include: luaInclude(config.include, extensions), exclude: [...(config.exclude || []), ...EXCLUDES] },
+  const captured = snapshotFiles(root, { ...config, include: luaInclude(config.include, extensions), exclude: [...(config.exclude || []), ...excludesFor(root)] },
     file => included(file) && isLuaSource(file, extensions));
   const generated = matcher(options.generated || []);
   const files = [], units = [], parse_errors = [], legacyEncoding = [];

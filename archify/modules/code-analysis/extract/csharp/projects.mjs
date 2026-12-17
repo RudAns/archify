@@ -7,7 +7,6 @@
 //   dotnet - .csproj files; ProjectReference defines visibility (transitive).
 //   loose  - neither; every file is in one assembly.
 import path from 'node:path';
-import { globToRegExp } from '../shared/glob.mjs';
 
 export const UNITY_VERSION_FILE = 'ProjectSettings/ProjectVersion.txt';
 export const isProjectFile = file => /\.csproj$/i.test(file);
@@ -142,7 +141,7 @@ function dotnetScope(metadata, projects, sources) {
     const assemblyName = /<AssemblyName>\s*([^<\s][^<]*?)\s*<\/AssemblyName>/i.exec(xml)?.[1];
     const name = assemblyName && !assemblyName.includes('$(') ? assemblyName : path.posix.basename(file).replace(/\.csproj$/i, '');
     const items = kind => [...xml.matchAll(new RegExp(`<${kind}\\b[^>]*?\\b(Include|Remove)\\s*=\\s*"([^"]*)"`, 'gi'))]
-      .flatMap(m => m[2].split(';').map(value => ({ op: m[1].toLowerCase(), value: value.trim().replace(/\\/g, '/') })).filter(x => x.value && !x.value.includes('$(')));
+      .flatMap(m => m[2].split(';').map(value => ({ op: m[1].toLowerCase(), value: value.trim().replace(/\\/g, '/').replace(/%([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))) })).filter(x => x.value && !x.value.includes('$(')));
     const compile = items('Compile');
     const refs = items('ProjectReference').filter(x => x.op === 'include').map(x => path.posix.normalize(path.posix.join(dirOf(file), x.value)));
     return { file, dir: dirOf(file), name, sdk, compile, refs };
@@ -155,7 +154,9 @@ function dotnetScope(metadata, projects, sources) {
   }).filter(Boolean) }));
   const names = new Set();
   for (const a of assemblies) { if (names.has(a.name)) diagnostics.push({ file: a.file, message: `Duplicate assembly name ${a.name}.` }); names.add(a.name); }
-  const glob = (dir, pattern) => { try { return globToRegExp(path.posix.normalize(path.posix.join(dir || '.', pattern))); } catch { return /$^/; } };
+  // MSBuild item paths: only *, ? and ** are wildcards (braces are literal,
+  // PageSelector{T}.cs), and Windows paths match case-insensitively.
+  const glob = (dir, pattern) => msbuildGlob(path.posix.normalize(path.posix.join(dir || '.', pattern)));
   const owners = [...parsed].sort((a, b) => depth(b.dir) - depth(a.dir));
   const assignment = new Map();
   for (const file of sources) {
@@ -172,4 +173,16 @@ function dotnetScope(metadata, projects, sources) {
   }
   if ([...assignment.values()].includes('(no project)')) assemblies.push({ name: '(no project)', file: null, references: [] });
   return finish('dotnet', assemblies, assignment, diagnostics, true);
+}
+
+function msbuildGlob(pattern) {
+  let re = '';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '*' && pattern[i + 1] === '*') { const slash = pattern[i + 2] === '/'; re += slash ? '(?:.*/)?' : '.*'; i += slash ? 2 : 1; }
+    else if (ch === '*') re += '[^/]*';
+    else if (ch === '?') re += '[^/]';
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`, 'i');
 }
