@@ -510,16 +510,21 @@ test('csharp: legacy projects match Compile items case-insensitively and literal
       '    <Compile Include="Mail\\SmtpInfo.cs" />',
       '    <Compile Include="UI\\PageSelector{T}.cs" />',
       '    <Compile Include="Core.cs" />',
+      '    <Compile Include="UI\\A%2AB.cs" />',
+      '    <Compile Include="UI\\Page%7BU%7D.cs" />',
       '  </ItemGroup>',
       '</Project>',
     ].join('\n'),
     'Library/Mail/SMTPInfo.cs': 'namespace Lib { public class SmtpInfo { } }\n',
     'Library/UI/PageSelector{T}.cs': 'namespace Lib { public class PageSelector<T> { } }\n',
     'Library/Core.cs': 'namespace Lib { class Core { SmtpInfo s; PageSelector<int> p; } }\n',
+    'Library/UI/AxB.cs': 'namespace Lib { class AxB { } }\n',
+    'Library/UI/Page{U}.cs': 'namespace Lib { class PageU { } }\n',
   });
   const facts = capture(root);
-  assert.equal(facts.files.filter(f => f.path.startsWith('Library/') && f.path.endsWith('.cs')).length, 3);
+  assert.equal(facts.files.filter(f => f.path.startsWith('Library/') && f.path.endsWith('.cs')).length, 5);
+  // A%2AB.cs names the literal A*B.cs, so AxB.cs belongs to no project; %7B decodes to a literal brace.
   const lib = facts.languageScope.assemblies.find(a => a.name === 'Lib');
-  assert.equal(lib.files, 3);
+  assert.equal(lib.files, 4);
   assert.equal(facts.languageScope.crossAssemblyReferenceCount, 0);
 });
