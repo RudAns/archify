@@ -161,7 +161,7 @@ export function scanFile(text) {
       while (m >= 0 && at(m).type === 'id' && MODIFIERS.has(at(m).value)) { if (at(m).value === 'partial') partial = true; m -= 1; }
       declare(nameToken.value, arity.arity, partial, nameToken.line, at(j).value === 'record' ? 'record' : at(j).value, !!nameToken.cond);
       pending = { kind: 'type', name: nameToken.value, enum: at(j).value === 'enum', interface: at(j).value === 'interface', key: types.at(-1).key };
-      if (is(arity.next, ':') && isId(arity.next + 1) && !is(arity.next + 2, '::')) types.at(-1).baseHead = arity.next + 1;
+      if (is(arity.next, ':') && isId(arity.next + 1) && !is(arity.next + 2, '::')) { types.at(-1).baseHead = arity.next + 1; types.at(-1).baseName = at(arity.next + 1).value; }
       k = arity.next - 1;
       continue;
     }

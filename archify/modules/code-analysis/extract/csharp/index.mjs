@@ -13,7 +13,7 @@ import { resolveReferences } from './resolve.mjs';
 import { bindCalls, CALL_MODEL } from './calls.mjs';
 
 export const id = 'csharp';
-export const REVISION = 4;
+export const REVISION = 5;
 export const PARSER = 'archify-csharp-scanner@1';
 export const isCSharpSource = file => file.endsWith('.cs');
 // The default include list predates C#; keeping it unchanged keeps existing

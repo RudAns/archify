@@ -528,3 +528,18 @@ test('csharp: legacy projects match Compile items case-insensitively and literal
   assert.equal(lib.files, 4);
   assert.equal(facts.languageScope.crossAssemblyReferenceCount, 0);
 });
+
+test('csharp: calls inside a type with an external base class keep the binding and carry an uncertainty marker', t => {
+  const root = fixture(t, {
+    'Player.cs': 'using UnityEngine;\nclass Player : MonoBehaviour { void Update() { Move(1); } void Move(int x) { } }\n',
+    'Buffer.cs': 'using System.IO;\nclass Buffer : MemoryStream { }\nclass Packet : Buffer { void Send() { Write(1); } void Write(int b) { } }\n',
+    'Plain.cs': 'using System;\nclass Plain : IDisposable { public void Dispose() { Close(); } void Close() { } }\nclass Base { protected void Log() { } }\nclass Child : Base { void Run() { Log(); } }\n',
+  });
+  const calls = capture(root).calls;
+  const call = name => calls.find(c => c.target?.name === name);
+  assert.equal(calls.filter(c => c.resolution === 'csharp-source-method').length, 4, 'every call stays bound');
+  assert.deepEqual(call('Move').uncertainty, { reason: 'external-base-overloads', base: 'MonoBehaviour' });
+  assert.deepEqual(call('Write').uncertainty, { reason: 'external-base-overloads', base: 'MemoryStream' });
+  assert.equal(call('Close').uncertainty, undefined, 'IName bases are taken as interfaces');
+  assert.equal(call('Log').uncertainty, undefined, 'bases inside the analyzed source are visible');
+});

@@ -158,7 +158,11 @@ declared in a base class outside the analyzed sources are not visible: in
 compiler picks `MemoryStream.WriteByte(byte)`. Treating every type with an
 external base as unbindable would drop most Unity bindings (`MonoBehaviour`
 bases: 84 % of bound calls in BoatAttack, 11 % in MaterialDesignInXamlToolkit,
-about 2 % in Jellyfin), so these calls stay bound. A call
+about 2 % in Jellyfin), so these calls stay bound and carry
+`uncertainty: { reason: 'external-base-overloads', base: 'MemoryStream' }`,
+naming the first base class above the searched type that is not in the
+analyzed sources. A first base named `IName` is taken as an interface and
+does not mark calls. A call
 through a declared type names the declaration in that type or its bases; a
 `virtual`, `override` or interface call may run another implementation at run
 time. When the only candidate is a bodiless declaration (an interface or

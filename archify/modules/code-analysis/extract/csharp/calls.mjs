@@ -53,11 +53,20 @@ export function bindCalls(units) {
   // parameters and locals, each bound through the reference index.
   const typeOfHead = new Map(); // unit -> head index -> bound type key
   const bases = new Map();
+  const externalBases = new Map(); // type key -> name of a base class not in the analyzed source
   const members = new Map(); // type key -> name -> type key
   for (const unit of units) {
     const heads = new Map(unit.references.filter(ref => ref.bound).map(ref => [ref._head, ref.bound]));
     typeOfHead.set(unit, heads);
-    for (const type of unit.types) if (type.baseHead !== undefined && heads.has(type.baseHead) && !bases.has(type.key)) bases.set(type.key, heads.get(type.baseHead));
+    for (const type of unit.types) {
+      if (type.baseHead === undefined) continue;
+      if (heads.has(type.baseHead)) { if (!bases.has(type.key)) bases.set(type.key, heads.get(type.baseHead)); }
+      // A first base outside the analyzed source. Structs, enums and
+      // interfaces only list interfaces, and IName is taken as an interface.
+      else if (type.keyword === 'class' || type.keyword === 'record') {
+        if (!/^I[A-Z]/.test(type.baseName || '')) externalBases.set(type.key, type.baseName);
+      }
+    }
     for (const decl of unit.declarations) if (decl.scope === 'member' && decl.owner && heads.has(decl.typeHead)) {
       if (!members.has(decl.owner)) members.set(decl.owner, new Map());
       const table = members.get(decl.owner);
@@ -71,6 +80,9 @@ export function bindCalls(units) {
     for (let k = key; k && !chain.includes(k) && chain.length < 12; k = bases.get(k)) chain.push(k);
     return chain;
   };
+  // The first external base class above the type, if any: its overloads are
+  // not visible, so a binding found by name may not be the one C# picks.
+  const externalBaseOf = key => { for (const level of chainOf(key)) if (externalBases.has(level)) return externalBases.get(level); return undefined; };
   const memberType = (key, name) => {
     for (const level of chainOf(key)) { const type = members.get(level)?.get(name); if (type !== undefined) return type; }
     return undefined;
@@ -88,11 +100,11 @@ export function bindCalls(units) {
       let fitting = candidates.filter(c => accepts(c.fn, call.argCount, call.typeArgs));
       // A partial method's implementation wins over its declaration.
       if (fitting.some(c => !c.declaration)) fitting = fitting.filter(c => !c.declaration || !fitting.some(o => !o.declaration && o.fn._min === c.fn._min && o.fn._max === c.fn._max));
-      if (fitting.length === 1) return { hit: fitting[0] };
+      if (fitting.length === 1) return { hit: fitting[0], from: key };
       // A managed wrapper next to an extern import of the same shape (ToLua's
       // lua_pushboolean(IntPtr, bool) beside the int import) is what source calls.
       const managed = fitting.filter(c => c.fn.syntaxKind !== 'externMethod');
-      if (managed.length === 1 && fitting.length > 1) return { hit: managed[0] };
+      if (managed.length === 1 && fitting.length > 1) return { hit: managed[0], from: key };
       if (fitting.length > 1) return { reason: 'ambiguous-binding' };
     }
     return { reason: 'no-local-function-binding', named };
@@ -170,7 +182,13 @@ export function bindCalls(units) {
         if (returned) setLocal(init, returned);
       }
       counts.total += 1;
-      if (result.hit) { counts.bound += 1; calls.push({ ...base, resolution: result.hit.declaration ? 'csharp-declared-method' : 'csharp-source-method', target: target(result.hit) }); }
+      if (result.hit) {
+        counts.bound += 1;
+        const record = { ...base, resolution: result.hit.declaration ? 'csharp-declared-method' : 'csharp-source-method', target: target(result.hit) };
+        const external = result.from && externalBaseOf(result.from);
+        if (external) { record.uncertainty = { reason: 'external-base-overloads', base: external }; counts.uncertain = (counts.uncertain || 0) + 1; }
+        calls.push(record);
+      }
       else calls.push({ ...base, resolution: 'unresolved', reason: result.reason });
     }
   }

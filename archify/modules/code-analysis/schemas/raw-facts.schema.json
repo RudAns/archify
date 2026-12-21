@@ -1040,6 +1040,26 @@
               }
             }
           },
+          "uncertainty": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "C# lexical calls bound by name inside a type whose base class chain leaves the analyzed source. The binding is kept; overloads declared in that external base class were not visible, so the compiler may pick another method.",
+            "required": [
+              "reason",
+              "base"
+            ],
+            "properties": {
+              "reason": {
+                "enum": [
+                  "external-base-overloads"
+                ]
+              },
+              "base": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
           "closure": {
             "type": "object",
             "additionalProperties": false,
